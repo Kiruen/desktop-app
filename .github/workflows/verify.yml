@@ -1,18 +1,52 @@
-name: Verify desktop application
+name: Verify and release desktop application
 on:
   push:
+    branches: ["**"]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   application:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
+      - name: Check application version
+        id: version
+        shell: pwsh
+        env:
+          PUBLISH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+        run: |
+          $version = node scripts/version.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Application version check failed.' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          if ($env:PUBLISH -eq 'true') {
+            $tag = "v$version"
+            $latest = git tag --list 'v*' --sort=-version:refname |
+              Where-Object { $_ -match '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$' } |
+              Select-Object -First 1
+            if ($latest -and [version]$version -lt [version]$latest.Substring(1)) {
+              throw "Version $version is older than $latest."
+            }
+            if ($latest -eq $tag -and (git rev-list -n 1 $tag) -ne $env:GITHUB_SHA) {
+              throw "Version $version is already published. Bump the application version."
+            }
+          }
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -23,10 +57,75 @@ jobs:
       - run: pnpm exec playwright install chromium
       - run: pnpm test:e2e
       - run: cargo test --locked --manifest-path packages/app/src-tauri/Cargo.toml
-      - run: pnpm tauri build --no-bundle
+      - if: github.ref != 'refs/heads/main' || github.event_name == 'pull_request'
+        run: pnpm tauri build --no-bundle
+      - name: Build portable EXE and NSIS installer
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: pnpm tauri build --ci --bundles nsis
+      - name: Collect release files
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $target = "packages/app/src-tauri/target/release"
+          $installers = @(Get-ChildItem -LiteralPath "$target/bundle/nsis" -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1) { throw 'Expected one NSIS installer.' }
+          $portable = Get-Item -LiteralPath "$target/app.exe"
+          if ($portable.VersionInfo.ProductVersion -ne $env:APP_VERSION) {
+            throw "Unexpected embedded version: $($portable.VersionInfo.ProductVersion)"
+          }
+          $output = New-Item -ItemType Directory -Path release-files
+          $base = "reader-$env:APP_VERSION-windows-x64"
+          Copy-Item -LiteralPath $portable.FullName -Destination (Join-Path $output "$base-portable.exe")
+          Copy-Item -LiteralPath $installers[0].FullName -Destination (Join-Path $output "$base-setup.exe")
+          Get-ChildItem -LiteralPath $output -Filter '*.exe' -File | Sort-Object Name | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+          } | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: windows-release
+          path: release-files/
+          if-no-files-found: error
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: browser-test-results
           path: test-results/
           if-no-files-found: ignore
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: application
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release-files
+      - name: Publish versioned Windows downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: v${{ needs.application.outputs.version }}
+        run: |
+          cd release-files
+          sha256sum --check SHA256SUMS.txt
+          if release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish); then
+            if [[ "$(jq -r .isDraft <<< "$release")" == 'false' ]]; then
+              echo "$RELEASE_TAG is already published."
+              exit 0
+            fi
+            if [[ "$(jq -r .targetCommitish <<< "$release")" != "$GITHUB_SHA" ]]; then
+              echo "The existing draft targets a different commit." >&2
+              exit 1
+            fi
+          else
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$RELEASE_TAG" --generate-notes --draft
+          fi
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber ./*.exe SHA256SUMS.txt
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
