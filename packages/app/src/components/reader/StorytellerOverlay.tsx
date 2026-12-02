@@ -1,3 +1,4 @@
+import { listeningExperiments } from "@app/core/storyteller";
 import { KnowledgeNotes } from "./KnowledgeNotes";
 import { DETAIL_LEVELS, narrationCacheKey } from "@app/core/storyteller";
 import { Button } from "@/components/ui/button";
@@ -875,7 +876,17 @@ function StorytellerSettingsPanel({
           aria-label={t("storyteller.panelOpacity")} onChange={e => onUpdate({ panelOpacity: Number(e.target.value) / 100 })} />
         <span>{Math.round(settings.panelOpacity * 100)}%</span>
       </label>
-      <KnowledgeNotes />
+      <details className="rounded border p-2"><summary className="cursor-pointer font-medium">{i18n.language.startsWith("zh")?"听书体验":"Listening experience"}</summary>
+        {([["recall","回顾前文","Recall earlier pages"],["teaser","后文悬念","Teaser frequency"]] as const).map(([key,zh,en])=>{
+          const label=i18n.language.startsWith("zh")?zh:en;
+          return <label key={key} className="my-2 flex items-center gap-2">{label}<input type="range" min={0} max={7} step={1} aria-label={label} value={settings.listening[key]}
+            onChange={e=>onUpdate({listening:{...settings.listening,[key]:Number(e.target.value)},...(key==="teaser"?{foreshadowing:Number(e.target.value)?"occasional":"off"}:{})})}/><output>{settings.listening[key]} / 7</output></label>;
+        })}
+        <p className="text-xs">{i18n.language.startsWith("zh")?"0 为关闭。档位越高，遇到相关页时越常穿插。":"0 is off. Higher levels allow more related references."}</p>
+        {listeningExperiments.map(([id,zh,en])=><label key={id} className="mt-1 flex items-center gap-2"><input type="checkbox" checked={settings.listening.experiments.includes(id)}
+          onChange={e=>onUpdate({listening:{...settings.listening,experiments:e.target.checked?[...settings.listening.experiments,id]:settings.listening.experiments.filter(x=>x!==id)}})}/>{i18n.language.startsWith("zh")?zh:en}</label>)}
+        <KnowledgeNotes />
+      </details>
       {/* Persona */}
       <div className="space-y-1.5">
         <div className="text-[11px] font-medium text-muted-foreground">
@@ -985,7 +996,7 @@ function StorytellerSettingsPanel({
               variant={settings.foreshadowing === opt.id ? "default" : "secondary"}
               size="sm"
               className="h-7 px-1.5 text-[11px]"
-              onClick={() => onUpdate({ foreshadowing: opt.id })}
+              onClick={() => onUpdate({ foreshadowing: opt.id, listening:{...settings.listening,teaser:opt.id==="off"?0:opt.id==="every-page"?7:3} })}
             >
               {opt.label}
             </Button>

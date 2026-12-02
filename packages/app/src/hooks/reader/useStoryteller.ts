@@ -30,6 +30,19 @@ interface UseStorytellerOptions {
   onWillStart?: () => void;
 }
 
+function withEarlierSources(cacheKey:string,snapshot:StorytellerPageSnapshot,enabled:boolean) {
+  if(!enabled || !snapshot.pageKey.startsWith("fixed:")) return snapshot;
+  const earlier=new Map((snapshot.previousPages ?? []).map(p=>[p.page,p.text]));
+  const cached=useStorytellerStore.getState().cachedPagesByBook[cacheKey] ?? {};
+  for(const entry of Object.values(cached)){
+    const match=/^fixed:(\d+)$/.exec(entry.pageKey);
+    if(!match || !entry.sourceExcerpt)continue;
+    const page=Number(match[1])+1;
+    if(page<=snapshot.sectionIndex && !earlier.has(page)) earlier.set(page,entry.sourceExcerpt);
+  }
+  return {...snapshot,previousPages:Array.from(earlier,([page,text])=>({page,text}))};
+}
+
 function memoryBefore(bookId: string, index: number) {
   const store = useStorytellerStore.getState();
   const last = store.getBookMemory(bookId);
@@ -232,7 +245,8 @@ export function useStoryteller({
           }
 
           const aheadSnapshot = await foliateRef.current?.getStorytellerPageSnapshot({
-            lookaheadPages: currentSettings.foreshadowing === "off" ? 0 : currentSettings.spoilerHorizonPages,
+            recallPages: currentSettings.listening.recall ? 3 : 0,
+            lookaheadPages: !currentSettings.listening.teaser || currentSettings.foreshadowing === "off" ? 0 : currentSettings.spoilerHorizonPages,
             spreadOffset: offset,
             sectionIndex: currentSnapshot.pageKey.startsWith("fixed:") ? sectionIndex : undefined,
             pageInputMode: currentSettings.pageInputMode,
@@ -269,7 +283,7 @@ export function useStoryteller({
           const promise = generateStorytellerNarration({
             aiConfig,
             bookTitle,
-            snapshot: aheadSnapshot,
+            snapshot: withEarlierSources(cacheKey,aheadSnapshot,Boolean(currentSettings.listening.recall)),
             memory: offset > 0 ? anticipatedMemory : memoryBefore(cacheKey, sectionIndex),
             settings: currentSettings,
             signal: controller.signal,
@@ -345,7 +359,8 @@ export function useStoryteller({
 
           const curSettings = useStorytellerStore.getState().settings;
           const nextSnapshot = await viewer.getStorytellerPageSnapshot({
-            lookaheadPages: curSettings.foreshadowing === "off" ? 0 : curSettings.spoilerHorizonPages,
+            recallPages: curSettings.listening.recall ? 3 : 0,
+            lookaheadPages: !curSettings.listening.teaser || curSettings.foreshadowing === "off" ? 0 : curSettings.spoilerHorizonPages,
             pageInputMode: curSettings.pageInputMode,
             imageQuality: curSettings.imageQuality,
           });
@@ -476,7 +491,7 @@ export function useStoryteller({
         const streamPromise = generateStorytellerNarrationStream({
           aiConfig,
           bookTitle,
-          snapshot,
+          snapshot: withEarlierSources(cacheKey,snapshot,Boolean(currentSettings.listening.recall)),
           memory,
           settings: currentSettings,
           signal: controller.signal,
@@ -614,7 +629,8 @@ export function useStoryteller({
       const curSettings = useStorytellerStore.getState().settings;
       try {
         const snapshot = await viewer.getStorytellerPageSnapshot({
-          lookaheadPages: curSettings.foreshadowing === "off" ? 0 : curSettings.spoilerHorizonPages,
+          recallPages: curSettings.listening.recall ? 3 : 0,
+            lookaheadPages: !curSettings.listening.teaser || curSettings.foreshadowing === "off" ? 0 : curSettings.spoilerHorizonPages,
           pageInputMode: curSettings.pageInputMode,
           imageQuality: curSettings.imageQuality,
         });

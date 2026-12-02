@@ -86,7 +86,7 @@ export function buildStorytellerPrompts(input: StorytellerPromptInput): {
       hasUpcoming,
     ),
     getLanguageInstruction(input.settings.narrationLanguage),
-    "规则：1)首句短，直接讲本页具体内容，禁用Markdown/括号动作/页码套话；2)忠实原文，说明书按事实讲，不虚构情节；无文字页简短过渡；3)正文结束后另起一行输出：",
+    "规则：1)首句短，直接讲本页具体内容，禁用Markdown/括号动作/页码套话；2)忠实原文，说明书按事实讲，省略写作自评；无文字页简短过渡；3)正文结束后另起一行输出：",
     "---SUMMARY---",
     "40字内更新前情记忆",
     "---HOOK---",

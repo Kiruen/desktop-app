@@ -1,3 +1,4 @@
+import { listeningDue, normalizeListening, relatedEvidence } from "../listening";
 import { testAIEndpoint } from "../../ai/test-endpoint";
 import { describe, expect, it } from "vitest";
 import { useStorytellerStore } from "../../stores/storyteller-store";
@@ -141,6 +142,15 @@ describe("storyteller prompt, cache & narrator", () => {
     expect(store.getCachedPage("book-test", "fixed:4")).toBeNull();
   });
 
+  it("uses eight nested frequency levels and filters unrelated source pages",()=>{
+    for(let level=0;level<=7;level++){
+      const pages=Array.from({length:7},(_,i)=>i);
+      expect(pages.filter(i=>listeningDue(i,level,4))).toHaveLength(level);
+    }
+    expect(normalizeListening({recall:40,teaser:-1,experiments:["route","route"]})).toEqual({recall:7,teaser:0,experiments:["route"]});
+    expect(relatedEvidence("字节码虚拟机执行程序",[{page:1,text:"海岸边有三棵树"}])).toBeUndefined();
+  });
+
   it.skipIf(!process.env.OLLAMA_TEST_URL)("streams narration from the configured Ollama model", async () => {
     const baseUrl = process.env.OLLAMA_TEST_URL!;
     const model = process.env.OLLAMA_TEST_MODEL || "qwen3.5:9b";
@@ -168,6 +178,42 @@ describe("storyteller prompt, cache & narrator", () => {
     };
 
     expect((await testAIEndpoint(aiConfig.endpoints[0], { model })).testedModel).toBe(model);
+    for (const [kind,future] of [
+      ["lab","[P.6] 实验：用C语言编写一台字节码虚拟机。"],
+      ["concept","[P.6] 字节码虚拟机也可以采用寄存器结构。"],
+      ["unrelated","[P.6] 海獭在海边寻找贝壳。"],
+    ] as const){
+      for(let round=0;round<2;round++){
+        const draft=await generateStorytellerNarrationStream({aiConfig,bookTitle:"执行指令",
+          snapshot:{pageKey:"fixed:3",pageLabel:"4 / 7",chapterTitle:"",sectionIndex:3,totalSections:7,isLastPage:false,
+            currentText:"字节码虚拟机执行加法指令时，从操作数栈弹出两个整数，再把和压回栈顶。",
+            previousPages:[{page:2,text:"操作数栈采用后进先出的规则。"}],upcomingText:future},
+          settings:{...DEFAULT_STORYTELLER_SETTINGS,persona:"mentor",perspective:"third",narrationLanguage:"zh",
+            listening:{recall:7,teaser:7,experiments:[]},condensation:"focused"}});
+        console.log("Listening sample",kind,round,draft.script);
+        expect(draft.script).toMatch(/加法|相加|求和/);
+        expect(draft.script).toMatch(/第[二2]页/);
+        expect(draft.script).toMatch(/后进先出|先进后出|先出/);
+        if(kind==="lab")expect(draft.script).toMatch(/实验|动手|亲手|试着/);
+        else expect(draft.script).not.toMatch(/动手|实验|编写.{0,5}虚拟机/);
+        if(kind==="concept")expect(draft.script).toMatch(/寄存器/);
+        if(kind==="unrelated")expect(draft.script).not.toMatch(/海獭|贝壳|第[六6]页/);
+      }
+    }
+    for(const [mode,source,match] of [
+      ["gloss","栈是一种后进先出的数据结构。",/先出|先拿|先取/],
+      ["cause","因为阀门关闭，管道内的水流停止了。",/阀门/],
+      ["contrast","栈采用后进先出，队列采用先进先出。",/队列/],
+      ["route","先打开开关，再读取温度，最后记录读数。",/记录/],
+      ["retrieval","海水蒸发留下盐粒。",/[？?]/],
+    ] as const) {
+      const draft=await generateStorytellerNarrationStream({aiConfig,bookTitle:"听读小练习",
+        snapshot:{pageKey:"fixed:0",pageLabel:"1 / 1",chapterTitle:"",sectionIndex:0,totalSections:1,isLastPage:true,currentText:source,upcomingText:""},
+        settings:{...DEFAULT_STORYTELLER_SETTINGS,persona:"mentor",condensation:"focused",narrationLanguage:"zh",
+          listening:{recall:0,teaser:0,experiments:[mode]}}});
+      console.log("Experimental draft",mode,draft.script);
+      expect(draft.script).toMatch(match);
+    }
     let firstSentenceAt = 0;
     const result = await generateStorytellerNarrationStream({
       aiConfig,
@@ -222,5 +268,5 @@ describe("storyteller prompt, cache & narrator", () => {
     expect(result.script.length).toBeGreaterThan(10);
     expect(result.speechSegments.length).toBeGreaterThanOrEqual(1);
     expect(result.promptPreview?.firstSentenceMs ?? 0).toBeGreaterThan(0);
-  }, 180000);
+  }, 300000);
 });

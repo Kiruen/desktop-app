@@ -1,3 +1,4 @@
+import { normalizeListening } from "../storyteller/listening";
 import { create } from "zustand";
 import {
   DEFAULT_STORYTELLER_SETTINGS,
@@ -40,6 +41,7 @@ function normalizeSettings(raw?: Partial<StorytellerSettings>): StorytellerSetti
   const merged = { ...DEFAULT_STORYTELLER_SETTINGS, ...(raw ?? {}) };
   return {
     ...merged,
+    listening: normalizeListening(raw?.listening ?? {teaser:merged.foreshadowing === "off" ? 0 : merged.foreshadowing === "every-page" ? 7 : 3}),
     perspective: merged.perspective === "third" ? "third" : "original",
     panelOpacity: Math.max(0.35, Math.min(1, merged.panelOpacity || 1)),
     panelPosition: {

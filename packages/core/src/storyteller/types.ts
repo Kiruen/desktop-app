@@ -1,3 +1,4 @@
+import { defaultListening, normalizeListening, type ListeningSettings, type PageEvidence } from "./listening";
 /**
  * Storyteller Mode types — interactive AI page-by-page companion narration.
  */
@@ -30,6 +31,7 @@ export type StorytellerPageInputMode = "text" | "smart" | "image";
 export type StorytellerImageQuality = "low" | "medium" | "high";
 
 export interface StorytellerSettings {
+  listening: ListeningSettings;
   /** Narrator persona style */
   perspective: "original" | "third";
   panelOpacity: number;
@@ -64,6 +66,7 @@ export interface StorytellerSettings {
 }
 
 export const DEFAULT_STORYTELLER_SETTINGS: StorytellerSettings = {
+  listening: defaultListening,
   perspective: "original",
   panelOpacity: 1,
   panelCollapsed: false,
@@ -136,6 +139,7 @@ export interface StorytellerPageSnapshot {
   scanText?: string[];
   pageImages?: string[];
   /** Optional peek-ahead text from subsequent pages for foreshadowing */
+  previousPages?: PageEvidence[];
   upcomingText: string;
   /** Whether the reader is currently on the last page/spread of the book */
   isLastPage: boolean;
@@ -170,9 +174,12 @@ export type StorySourceCue = { text: string } | { top: number; bottom: number } 
 
 /** Only settings which change the submitted page or narration instructions belong here. */
 export function narrationCacheKey(bookId: string, settings: StorytellerSettings) {
+  const listening = normalizeListening(settings.listening);
+  const legacyTeaser = settings.foreshadowing === "off" ? 0 : settings.foreshadowing === "every-page" ? 7 : 3;
+  const variant = listening.recall === 3 && listening.teaser === legacyTeaser && !listening.experiments.length ? [] : [listening];
   return JSON.stringify([bookId, settings.perspective, settings.persona,
     settings.persona === "custom" ? settings.customPersonaPrompt.trim() : "",
-    settings.condensation, settings.narrationLanguage, settings.foreshadowing,
+    ...variant, settings.condensation, settings.narrationLanguage, settings.foreshadowing,
     settings.foreshadowing === "off" ? 0 : settings.spoilerHorizonPages,
     settings.pageInputMode, settings.pageInputMode === "text" ? "" : settings.imageQuality]);
 }

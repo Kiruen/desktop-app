@@ -226,6 +226,20 @@ test("exercises every storyteller setting and toggles the spoken source on the r
     await title(page, "Storyteller Mode").click();
     await expect.poll(marked).toBeGreaterThan(0);
     await title(page, "Storyteller Settings").click();
+    await page.getByText("Listening experience",{exact:true}).click();
+    for(const name of ["Recall earlier pages","Teaser frequency"]){
+      const slider=page.getByRole("slider",{name,exact:true});
+      await slider.press("Home");
+      for(let value=0;value<=7;value++){
+        await expect(slider).toHaveValue(String(value));
+        if(value<7)await slider.press("ArrowRight");
+      }
+    }
+    for(const name of ["Term in plain words","Cause and effect","Distinguish similar ideas","Spoken signposts","Recall question"]){
+      const box=page.getByRole("checkbox",{name,exact:true});await box.check();await expect(box).toBeChecked();await box.uncheck();
+    }
+    await page.getByText("Listening experience",{exact:true}).click();
+
     const options = page.getByRole("dialog").filter({ hasText: "Narrator Style" });
     const select = async (name: string, key: string, value: unknown) => {
       await options.getByRole("button", { name, exact: false }).first().click();

@@ -1,3 +1,4 @@
+import { listeningDue, listeningExperiments, normalizeListening, recallQuestion, referenceAsides, relatedEvidence } from "./listening";
 import { detailLevel } from "./types";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { ollamaNarration } from "../ai/ollama";
@@ -320,13 +321,20 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams) {
   const sourceBlocks = trimmedCurrent.match(/[^。！？!?\n]+(?:[。！？!?]|$)|[^\n]+/g)
     ?.flatMap(block => block.trim().split(/(?<=\.)\s+(?=[A-Z])/)).filter(Boolean) ?? [];
   const numbered = sourceBlocks.map((block, i) => "[" + (i + 1) + "] " + block).join("\n");
+  const listening=normalizeListening(settings.listening);
+  const topic=trimmedCurrent || snapshot.scanText?.join(" ") || "";
+  const futurePages=[...trimmedUpcoming.matchAll(/\[P\.(\d+)\]\s*([^\[]+)/g)].map(m=>({page:Number(m[1]),text:m[2]})).filter(p=>p.page>snapshot.sectionIndex+1);
+  const recall=listeningDue(snapshot.sectionIndex,listening.recall,1) ? relatedEvidence(topic,(snapshot.previousPages ?? []).filter(p=>p.page>0 && p.page<=snapshot.sectionIndex)) : undefined;
+  const teaser=!snapshot.isLastPage && settings.foreshadowing!=="off" && listeningDue(snapshot.sectionIndex,listening.teaser,4) ? relatedEvidence(topic,futurePages) : undefined;
+  const enabled=listeningExperiments.filter(([id])=>listening.experiments.includes(id));
+  const experiment=enabled[snapshot.sectionIndex % Math.max(1,enabled.length)];
   const { systemPrompt, userPrompt: basePrompt } = buildStorytellerPrompts({
     bookTitle,
     chapterTitle: snapshot.chapterTitle,
     pageLabel: snapshot.pageLabel,
     currentText: numbered,
     hasPageImages,
-    upcomingText: trimmedUpcoming,
+    upcomingText: "",
     runningSummary: memory?.runningSummary?.slice(0, MAX_SUMMARY_CHARS),
     recentNarrationTail: memory?.recentNarrationTail,
     isFirstPage: !memory || memory.pagesReadCount === 0,
@@ -334,7 +342,10 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams) {
     settings,
   });
 
-  const userPrompt = basePrompt + (snapshot.scanRegions?.length
+  const chinese = settings.narrationLanguage === "zh" || (settings.narrationLanguage === "auto" && /[\u3400-\u9fff]/.test(topic));
+  const asides = referenceAsides(recall,teaser,chinese);
+  const listeningPrompt = experiment?.[3] ?? "";
+  const userPrompt = basePrompt + (listeningPrompt ? "\n"+listeningPrompt : "") + (snapshot.scanRegions?.length
     ? "\n图左蓝色编号对应原文段落。每句前标来源编号，如[3]。伏笔或无法定位标[0]。" +
       (snapshot.scanText?.some(Boolean) ? "\n段落索引：\n" + snapshot.scanText.map((text, i) =>
         text ? "[" + (i + 1) + "] " + text.slice(0, 64) : "").filter(Boolean).join("\n").slice(0, 1400) : "")
@@ -358,6 +369,9 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams) {
     userPrompt,
     trimmedCurrent,
     sourceBlocks,
+    asides,
+    hasTeaser: Boolean(teaser),
+    exercise: experiment?.[0] === "retrieval" ? recallQuestion(topic,chinese) : "",
     hasPageImages,
     messages: [new SystemMessage(systemPrompt), humanMessage],
   };
@@ -445,6 +459,8 @@ export async function generateStorytellerNarrationStream(
       memory?.runningSummary ?? "",
       prepared.trimmedCurrent,
     );
+    const closing = prepared.exercise && !/[？?]/.test(parsed.script)
+      ? [prepared.exercise,...prepared.asides] : prepared.asides;
     const speechSegments = firstSentence && parsed.script.startsWith(firstSentence)
       ? [firstSentence, ...splitStorytellerSpeech(parsed.script.slice(firstSentence.length))]
       : splitStorytellerSpeech(parsed.script);
@@ -460,12 +476,12 @@ export async function generateStorytellerNarrationStream(
     return {
       pageKey: snapshot.pageKey,
       pageLabel: snapshot.pageLabel,
-      script: parsed.script,
-      speechSegments: speechSegments.length > 0 ? speechSegments : [parsed.script],
-      sourceCues: narrationCues(fullOutput, speechSegments, prepared.sourceBlocks, snapshot.scanRegions, snapshot.scanText),
+      script: [parsed.script,...closing].join(" "),
+      speechSegments: [...(speechSegments.length > 0 ? speechSegments : [parsed.script]),...closing],
+      sourceCues: [...narrationCues(fullOutput, speechSegments, prepared.sourceBlocks, snapshot.scanRegions, snapshot.scanText), ...closing.map(()=>null)],
       updatedSummary: parsed.updatedSummary,
-      cliffhangerNote: parsed.cliffhangerNote,
-      sourceExcerpt: prepared.trimmedCurrent.slice(0, 220),
+      cliffhangerNote: prepared.hasTeaser ? prepared.asides[prepared.asides.length-1] : undefined,
+      sourceExcerpt: (prepared.trimmedCurrent || snapshot.scanText?.join(" ") || "").slice(0, 220),
       promptPreview,
       fromCache: false,
     };

@@ -794,6 +794,7 @@ export interface FoliateViewerHandle {
   highlightStorySource: (index: number, cue?: StorySourceCue | null) => void;
   getStorytellerPageSnapshot: (options?: {
     lookaheadPages?: number;
+        recallPages?: number;
     nextSpreadPreview?: boolean;
     spreadOffset?: number;
     sectionIndex?: number;
@@ -1789,6 +1790,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     const getStorytellerPageSnapshot = useCallback(
       async (options?: {
         lookaheadPages?: number;
+        recallPages?: number;
         nextSpreadPreview?: boolean;
         spreadOffset?: number;
         sectionIndex?: number;
@@ -1850,6 +1852,11 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             }
           }
 
+          const previousPages = [];
+          for (let index = firstIdx - 1; index >= Math.max(0,firstIdx-(options?.recallPages ?? 0)); index--){
+            const text = await readSectionPlainText(index);
+            if(text) previousPages.push({page:index+1,text:text.slice(0,1200)});
+          }
           const upcomingParts: string[] = [];
           for (let i = 1; i <= lookaheadPages; i++) {
             const nextIdx = lastIdx + i;
@@ -1866,6 +1873,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             pageImages,
             scanRegions,
             scanText,
+            previousPages,
             upcomingText: upcomingParts.join("\n\n").slice(0, 1200),
             isLastPage: totalSections > 0 ? lastIdx >= totalSections - 1 : true,
             sectionIndex: firstIdx,
