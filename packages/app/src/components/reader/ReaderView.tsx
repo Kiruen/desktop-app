@@ -1,3 +1,4 @@
+import { PdfTools } from "./PdfTools";
 import { ChatPanel } from "@/components/chat/ChatPanel";
 /**
  * ReaderView — main reader page component.
@@ -981,7 +982,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     [updateReadSettings],
   );
   const toolbarVisible = controlsVisible || isToolbarPinned;
-  const readingHeaderTitle = (readerTab?.chapterTitle || book?.meta.title || "").trim();
+  const chapterLabel = readerTab?.chapterTitle?.trim() || "";
+  const readingHeaderTitle = isFixedLayout && /^page\s*\d+$/i.test(chapterLabel)
+    ? book?.meta.title || "" : chapterLabel || book?.meta.title || "";
   const contentTopPadding = isToolbarPinned ? 78 : 56;
   const incrementPagesRead = useReadingSessionStore((s) => s.incrementPagesRead);
   const incrementCharactersRead = useReadingSessionStore((s) => s.incrementCharactersRead);
@@ -1270,12 +1273,12 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       }
 
       // Display true pages only when the renderer exposes them.
-      if (detail.page) {
-        setTotalPages(detail.page.total);
-        setCurrentPage(detail.page.current);
-      } else if (isFixedLayout && detail.section) {
+      if (isFixedLayout && detail.section) {
         setTotalPages(detail.section.total);
         setCurrentPage(detail.section.current + 1);
+      } else if (detail.page) {
+        setTotalPages(detail.page.total);
+        setCurrentPage(detail.page.current);
       } else {
         // Reflowable documents without renderer-backed pagination should use percent instead.
         setTotalPages(0);
@@ -2923,7 +2926,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
         {/* Content area — takes full remaining space */}
         <div
           className="relative flex flex-1 overflow-hidden transition-[padding] duration-300"
-          style={{ paddingTop: contentTopPadding }}
+          style={{ paddingTop: contentTopPadding, paddingBottom: bookFormat === "PDF" ? 36 : undefined }}
         >
           {readingHeaderTitle && (
             <div className="pointer-events-none absolute left-5 top-3 z-[4] max-w-[70%] select-none truncate text-[20px] font-semibold tracking-tight text-foreground/86">
@@ -3068,6 +3071,10 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
             )}
           </div>
 
+          {isFixedLayout && book?.filePath && bookFormat === "PDF" && <PdfTools key={bookId}
+            viewer={foliateRef} bookId={bookId} path={book.filePath} page={currentPage} total={totalPages}
+            zoom={fixedLayoutZoom} changeZoom={handleFixedLayoutZoomChange} spread={isDoublePage}
+            toggleOutline={handleToggleToc} toggleSearch={handleToggleSearch} />}
           {/* Floating Toolbar — overlays content area */}
           <ReaderToolbar
             tabId={tabId}

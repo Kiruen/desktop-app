@@ -1,3 +1,4 @@
+import { labelScanParagraphs } from "./scan-regions.js";
 /**
  * PDF adapter for foliate-js
  * Converts PDF pages into foliate-js book format for rendering with fixed-layout renderer.
@@ -728,13 +729,20 @@ async function _buildPDFBook(pdf, fileName) {
       const page = await pdf.getPage(i + 1);
       const original = page.getViewport({ scale: 1 });
       const [edge, jpeg] = { low: [768, 0.5], medium: [1024, 0.65], high: [1440, 0.8] }[quality];
-      const viewport = page.getViewport({ scale: edge / Math.max(original.width, original.height) });
+      const longest = Math.max(original.width, original.height);
+      const viewport = page.getViewport({ scale: Math.max(edge, 1440) / longest });
       const canvas = document.createElement("canvas");
       canvas.width = Math.ceil(viewport.width);
       canvas.height = Math.ceil(viewport.height);
       try {
         await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
-        return canvas.toDataURL("image/jpeg", jpeg);
+        const ocrUrl = canvas.toDataURL("image/jpeg", 0.78);
+        const preview = document.createElement("canvas");
+        preview.width = Math.ceil(original.width * edge / longest);
+        preview.height = Math.ceil(original.height * edge / longest);
+        preview.getContext("2d").drawImage(canvas, 0, 0, preview.width, preview.height);
+        try { return { ...labelScanParagraphs(preview, jpeg), ocrUrl }; }
+        finally { preview.width = preview.height = 0; }
       } finally {
         canvas.width = canvas.height = 0;
       }

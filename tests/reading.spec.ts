@@ -59,9 +59,9 @@ test("imports a real PDF, renders and zooms it, follows its outline, and restore
     const firstProgress = Number(desktop.books()[0].progress);
 
     await page.getByRole("button", { name: "Zoom in", exact: true }).click();
-    await expect(page.getByText("110%", { exact: true }).filter({ visible: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reset to actual size" })).toHaveText("110%");
     await page.getByRole("button", { name: "Reset zoom", exact: true }).click();
-    await expect(page.getByText("100%", { exact: true }).filter({ visible: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reset to actual size" })).toHaveText("100%");
 
     await title(page, "Table of Contents").click();
     await page.getByText("Lighthouse", { exact: true }).filter({ visible: true }).click();
@@ -244,7 +244,7 @@ test("exercises every storyteller setting and toggles the spoken source on the r
       await select(label, "imageQuality", value);
     await select("Smart", "pageInputMode", "smart");
     await select("Text (Default)", "pageInputMode", "text");
-    for (const [label, value] of [["Faithful", "faithful"], ["Concise", "concise"], ["Balanced", "balanced"]])
+    for (const [label, value] of [["Extended","expanded"],["Guided","guided"],["Detailed","detailed"],["Faithful","faithful"],["Narrative","narrative"],["Focused","focused"],["Concise","concise"],["Brief","brief"],["Quick gist","gist"],["Balanced","balanced"]])
       await select(label, "condensation", value);
     for (const [label, value] of [["Off", "off"], ["Every Page", "every-page"], ["Occasional", "occasional"]])
       await select(label, "foreshadowing", value);
@@ -261,7 +261,7 @@ test("exercises every storyteller setting and toggles the spoken source on the r
       await options.getByRole("switch", { name }).click();
       await expect.poll(() => desktop.settings()[key]).toBe(!before);
     }
-    const sliders = options.getByRole("slider");
+    const sliders = options.getByRole("slider").filter({ visible: true }).and(options.locator("[role=slider]"));
     await expect(sliders).toHaveCount(3);
     for (const [i, key] of ["spoilerHorizonPages", "prefetchCount", "pageTurnDelayMs"].entries()) {
       const before = desktop.settings()[key];
@@ -269,4 +269,168 @@ test("exercises every storyteller setting and toggles the spoken source on the r
       await expect.poll(() => desktop.settings()[key]).not.toBe(before);
     }
   } finally { desktop.dispose(); }
+});
+
+test("reuses settings variants, clears their selected scope and moves the panel without inference", async ({page}) => {
+  const desktop = await installDesktopFixture(page, { storyteller: true });
+  try {
+    await uploadAndOpen(page);
+    await title(page, "Storyteller Mode").click();
+    await expect.poll(() => desktop.savedNarrations()).toBe(1);
+    const panel = page.locator("[data-story-panel]");
+    const button = (name: string) => panel.getByRole("button", { name, exact: true });
+    const configure = async (name: string) => {
+      await title(page, "Storyteller Settings").click();
+      await page.getByRole("button", {name, exact: true}).click();
+      await page.keyboard.press("Escape");
+    };
+    await configure("Third-person retelling");
+    await button("Replay Page").click();
+    await expect.poll(() => desktop.savedNarrations()).toBe(2);
+    expect(JSON.stringify(desktop.storyRequests.at(-1))).toContain("客观转述");
+    await configure("Follow the book");
+    await button("Replay Page").click();
+    await expect.poll(() => spoken(page)).toHaveLength(3);
+    expect(desktop.storyRequests).toHaveLength(2);
+    await button("Collapse panel").click();
+    await expect(button("Replay Page")).toHaveCount(0);
+    const grip = await button("Move storyteller panel").boundingBox();
+    const before = await panel.boundingBox();
+    await page.mouse.move(grip!.x + 6, grip!.y + 6);
+    await page.mouse.down();
+    await page.mouse.move(grip!.x + 206, grip!.y - 160, {steps: 8});
+    await page.mouse.up();
+    await expect.poll(async () => (await panel.boundingBox())!.y).toBeLessThan(before!.y - 100);
+    await button("Expand panel").click();
+    await title(page, "Storyteller Settings").click();
+    await page.getByRole("slider", {name: "Panel opacity"}).press("Home");
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCSS("opacity", "0.35");
+    expect(desktop.storyRequests).toHaveLength(2);
+    await button("Clear Page Cache & Regenerate").click();
+    await expect.poll(() => desktop.savedNarrations()).toBe(1);
+    expect(desktop.storyRequests).toHaveLength(3);
+    await button("Clear Book Cache").click();
+    await expect.poll(() => desktop.savedNarrations()).toBe(0);
+    await expect.poll(() => spoken(page)).toHaveLength(4);
+    await button("Replay Page").click();
+    await expect.poll(() => desktop.storyRequests.length).toBe(4);
+  } finally {desktop.dispose();}
+});
+
+test("turns within a double-page spread and retains both rapid navigation clicks", async ({page}) => {
+  const desktop = await installDesktopFixture(page, { storyteller: true, double: true });
+  try {
+    await uploadAndOpen(page);
+    await title(page, "Storyteller Mode").click();
+    await expect.poll(() => desktop.savedNarrations()).toBe(1);
+    const dock = page.locator("[data-story-panel]");
+    const next = dock.getByRole("button", {name: "Next Page", exact: true});
+    const prev = dock.getByRole("button", {name: "Previous Page", exact: true});
+    await next.dblclick({delay: 30});
+    await expect(dock.getByText("3 / 3", {exact: true})).toBeVisible();
+    await expect.poll(() => JSON.stringify(desktop.storyRequests.at(-1))).toContain("travelers");
+    await prev.click();
+    await expect(dock.getByText("2 / 3", {exact: true})).toBeVisible();
+    await renderedPdfPage(page, secondPage);
+    await title(page, "Inspect Prompt").click();
+    await expect(page.getByRole("dialog")).toContainText(secondPage);
+    await page.keyboard.press("Escape");
+    await prev.click();
+    await expect(dock.getByText("1 / 3", {exact: true})).toBeVisible();
+    await expect(dock.getByText("Cached", {exact: true})).toBeVisible();
+    await expect(prev).toBeDisabled();
+    await expect(dock.getByText("1 / 3", {exact: true})).toBeVisible();
+  } finally {desktop.dispose();}
+});
+
+for (const sample of ["text", "scan"] as const) {
+  test("grounds speech in a supplied " + sample + " PDF sample", async ({ page }) => {
+    const pdfPath = process.env[sample === "scan" ? "STORY_SCAN_PDF" : "STORY_TEXT_PDF"];
+    test.skip(!pdfPath || !process.env.OLLAMA_TEST_URL, "Requires local sample PDF and Ollama");
+    test.setTimeout(120000);
+    const desktop = await installDesktopFixture(page, { storyteller: true, live: true, pdfPath,
+      inputMode: "smart", personaPrompt: sample === "scan" ? process.env.STORY_SCAN_INSTRUCTION : undefined });
+    try {
+      await page.goto("/");
+      await page.getByRole("button", {name: "Import PDF", exact: true}).click();
+      await expect.poll(() => desktop.books().length).toBe(1);
+      const name = String(desktop.books()[0].title);
+      await page.getByText(name, {exact:true}).filter({visible:true}).first().click();
+      await title(page, "Storyteller Mode").click();
+      await expect.poll(() => desktop.savedNarrations(), {timeout: 75000}).toBe(1);
+      const result = desktop.cachedNarrations()[0] as { script: string; sourceCues: Array<any>; promptPreview: { imageCount: number } };
+      expect(result.promptPreview.imageCount).toBe(sample === "scan" ? 1 : 0);
+      const cues = result.sourceCues.filter(Boolean);
+      expect(cues.length).toBeGreaterThan(0);
+      if (sample === "scan") {
+        expect(cues.every(cue => cue.rows?.every((r: {x:number;y:number;w:number;h:number}) =>
+          r.w < 1 && r.h < 0.1 && r.x >= 0 && r.y >= 0))).toBe(true);
+        console.log("Scan cue bands", cues.map(cue => [cue.rows[0].y, cue.rows.at(-1).y]));
+        if (process.env.STORY_SCAN_EXPECT) expect(result.script).toMatch(new RegExp(process.env.STORY_SCAN_EXPECT));
+        if (process.env.STORY_SCAN_TOP) expect(cues.some(cue =>
+          Math.abs(cue.rows[0].y - Number(process.env.STORY_SCAN_TOP)) < 0.035)).toBe(true);
+      } else {
+        expect(cues.some(cue => cue.text)).toBe(true);
+      }
+    } finally {desktop.dispose();}
+  });
+}
+
+test("edits PDF pages, annotates a real canvas and exports a readable PDF copy",async({page})=>{
+  test.setTimeout(85000);
+  const desktop=await installDesktopFixture(page);
+  try {
+    await uploadAndOpen(page);
+    const dock=page.locator("[data-pdf-tools]");
+    const btn=(name:string)=>dock.getByRole("button",{name,exact:true});
+    const number=dock.getByRole("textbox",{name:"Current PDF page"});
+    await expect(number).toHaveValue("1");
+    await number.fill("2");await number.press("Enter");await renderedPdfPage(page,secondPage);
+    await btn("PDF tools").click();
+    await dock.getByText("Customize quick tools").click();
+    await dock.getByLabel("Search commands").fill("outline");
+    await dock.getByLabel("Pin Outline and bookmarks").check();
+    const side=await dock.getByRole("region",{name:"PDF tools"}).boundingBox();
+    expect(side).toBeTruthy();
+    await btn("Close tools").click();
+    await expect(btn("Outline and bookmarks")).toBeVisible();
+    await btn("PDF tools").click();
+    await btn("Last").click();await expect(number).toHaveValue("3");
+    await btn("Back").click();await expect(number).toHaveValue("2");
+    await btn("Forward").click();await expect(number).toHaveValue("3");
+    await btn("First").click();await renderedPdfPage(page,firstPage);
+    const frame=page.frames().find(f=>f.url().startsWith("blob:") && f!==page.mainFrame() && f.url())!;
+    const surface=frame.locator("svg[data-pdf-marks]");
+    await expect(surface).toHaveCount(1);
+    await frame.locator("canvas").first().evaluate(canvas=>canvas.dispatchEvent(new WheelEvent("wheel",{ctrlKey:true,deltaY:-120,bubbles:true,cancelable:true})));
+    await expect(dock.getByRole("combobox",{name:"Zoom preset"})).not.toHaveValue("1");
+    await dock.getByRole("combobox",{name:"Zoom preset"}).selectOption("1");
+    for(const kind of ["Highlight","Underline","Strikeout","Rectangle","Pen","Sticky note"]){
+      await btn(kind).click();
+      const box=await surface.boundingBox();
+      expect(box).toBeTruthy();
+      const x=box!.x+box!.width*.6,y=box!.y+box!.height*.2;
+      await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+45,y+12,{steps:4});await page.mouse.up();
+    }
+    await dock.getByRole("textbox",{name:"Annotation text"}).fill("Test note");
+    await dock.getByRole("textbox",{name:"Annotation text"}).press("Tab");
+    await expect(dock.locator("select[aria-label='Find annotation'] option")).toHaveCount(7);
+    await btn("Delete annotation").click();await btn("Undo").click();await btn("Redo").click();await btn("Undo").click();
+    await dock.getByText("Edit and export a PDF copy").click();
+    await dock.getByLabel("Page order and range").fill("1,3-2,1");
+    await dock.getByLabel("Export rotation").selectOption("90");
+    await dock.getByLabel("Document title").fill("Reordered copy");
+    await btn("Save PDF copy").click();
+    await expect.poll(()=>desktop.exportedPdf()?.subarray(0,5).toString()).toBe("%PDF-");
+    const {PDFDocument,PDFName}=await import("../packages/app/node_modules/pdf-lib/cjs/index.js");
+    const pdf=await PDFDocument.load(desktop.exportedPdf()!);
+    expect(pdf.getPageCount()).toBe(4);expect(pdf.getTitle()).toBe("Reordered copy");
+    expect(pdf.getPage(0).getRotation().angle).toBe(90);
+    expect(pdf.getPage(0).node.Annots()?.size()).toBe(6);
+    const annot=pdf.context.lookup(pdf.getPage(0).node.Annots()!.get(5)) as any;
+    expect(annot.get(PDFName.of("Contents")).decodeText()).toBe("Test note");
+    await dock.getByText("Knowledge notes (experimental)").click();
+    await dock.getByLabel("Lookup term").fill("JVM");await btn("Local glossary").click();await expect(dock.getByText("JVM · 字节码")).toBeVisible();
+  } finally {desktop.dispose();}
 });

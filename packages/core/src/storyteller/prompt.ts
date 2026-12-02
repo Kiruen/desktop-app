@@ -1,3 +1,4 @@
+import { detailLevel } from "./types";
 import type {
   StorytellerCondensation,
   StorytellerForeshadowingMode,
@@ -34,14 +35,7 @@ function getPersonaInstruction(persona: StorytellerPersona, customPrompt: string
 }
 
 function getCondensationInstruction(condensation: StorytellerCondensation): string {
-  switch (condensation) {
-    case "faithful":
-      return "细节：保留主要情节与细节，润色成顺畅口语。";
-    case "balanced":
-      return "细节：精炼讲述核心内容，去冗存菁，篇幅适中。";
-    case "concise":
-      return "细节：高度凝练，2~4句抓住本页主线。";
-  }
+  return detailLevel(condensation)[3];
 }
 
 function getForeshadowingInstruction(
@@ -81,6 +75,10 @@ export function buildStorytellerPrompts(input: StorytellerPromptInput): {
 
   const systemPrompt = [
     getPersonaInstruction(input.settings.persona, input.settings.customPersonaPrompt),
+    ...(input.settings.perspective === "third" ? [
+      "全篇用第三人称间接叙述。你在给听众讲别人的经历，不能扮演书里的人；把原文的我、我们、我的分别落实到姓名、群体或身份。每个推断交代是谁推断，保留不确定性。不要编造所见、心理、对话。",
+      "转述示范：原文「我叫阿宁。我猜船晚点了。」讲成「阿宁猜想，那艘船也许晚点了。」技术事实直接说明。",
+    ] : []),
     getCondensationInstruction(input.settings.condensation),
     getForeshadowingInstruction(
       input.settings.foreshadowing,
@@ -98,6 +96,10 @@ export function buildStorytellerPrompts(input: StorytellerPromptInput): {
   const parts: string[] = [
     `《${input.bookTitle || "书籍"}》${input.chapterTitle ? `·${input.chapterTitle}` : ""}（${input.pageLabel}${input.isFirstPage ? "·开篇" : ""}${input.isLastPage ? "·书末" : ""}）`,
   ];
+
+  parts.push(input.settings.perspective === "third"
+    ? "人称：以局外说书人客观转述。区分叙述者、作者和人物；按原文归属回忆、判断和猜测，保留不确定性。技术说明直接讲事实。勿虚构动机或对话。"
+    : "人称：沿用书中叙述视角与人称。");
 
   if (input.runningSummary?.trim()) {
     parts.push(`前情：${input.runningSummary.trim()}`);

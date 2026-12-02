@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import {
   DEFAULT_STORYTELLER_SETTINGS,
+  narrationCacheKey,
   type StorytellerBookMemory,
   type StorytellerCachedPage,
   type StorytellerSettings,
@@ -8,6 +9,8 @@ import {
 import { withPersist } from "./persist";
 
 export interface StorytellerState {
+  cacheVersion: number;
+  clearNarrationCache: (bookId: string, pageKey?: string) => void;
   settings: StorytellerSettings;
   memoriesByBook: Record<string, StorytellerBookMemory>;
   cachedPagesByBook: Record<string, Record<string, StorytellerCachedPage>>;
@@ -37,6 +40,12 @@ function normalizeSettings(raw?: Partial<StorytellerSettings>): StorytellerSetti
   const merged = { ...DEFAULT_STORYTELLER_SETTINGS, ...(raw ?? {}) };
   return {
     ...merged,
+    perspective: merged.perspective === "third" ? "third" : "original",
+    panelOpacity: Math.max(0.35, Math.min(1, merged.panelOpacity || 1)),
+    panelPosition: {
+      x: Math.max(0, Math.min(1, merged.panelPosition?.x ?? 0.5)),
+      y: Math.max(0, Math.min(1, merged.panelPosition?.y ?? 1)),
+    },
     spoilerHorizonPages: Math.max(1, Math.min(5, Math.round(merged.spoilerHorizonPages || 2))),
     pageTurnDelayMs: Math.max(0, Math.min(3000, Math.round(merged.pageTurnDelayMs ?? 500))),
     prefetchCount: Math.max(1, Math.min(5, Math.round(merged.prefetchCount || 3))),
@@ -47,6 +56,22 @@ export const useStorytellerStore = create<StorytellerState>()(
   withPersist<StorytellerState>(
     "storyteller",
     (set, get) => ({
+      cacheVersion: 1,
+      clearNarrationCache: (bookId, pageKey) => set(state => {
+        const pages = { ...state.cachedPagesByBook };
+        const memories = { ...state.memoriesByBook };
+        const prefix = "[" + JSON.stringify(bookId) + ",";
+        for (const scope of new Set([...Object.keys(pages), ...Object.keys(memories)])) {
+          if (scope !== bookId && !scope.startsWith(prefix)) continue;
+          if (!pageKey || memories[scope]?.lastPageKey === pageKey) delete memories[scope];
+          if (!pageKey) delete pages[scope];
+          else if (pages[scope]?.[pageKey]) {
+            pages[scope] = { ...pages[scope] };
+            delete pages[scope][pageKey];
+          }
+        }
+        return { cachedPagesByBook: pages, memoriesByBook: memories };
+      }),
       settings: DEFAULT_STORYTELLER_SETTINGS,
       memoriesByBook: {},
       cachedPagesByBook: {},
@@ -134,11 +159,16 @@ export const useStorytellerStore = create<StorytellerState>()(
       },
     }),
     {},
-    (persisted) => ({
-      ...persisted,
-      settings: normalizeSettings((persisted as StorytellerState).settings),
-      memoriesByBook: (persisted as StorytellerState).memoriesByBook ?? {},
-      cachedPagesByBook: (persisted as StorytellerState).cachedPagesByBook ?? {},
-    }),
+    (persisted) => {
+      const settings = normalizeSettings(persisted.settings);
+      function migrate<T>(records: Record<string, T> = {}): Record<string, T> {
+        if (persisted.cacheVersion === 1) return records;
+        return Object.fromEntries(Object.entries(records).map(([book, entry]) =>
+          [narrationCacheKey(book, settings), entry]));
+      }
+      return { ...persisted, cacheVersion: 1, settings,
+        memoriesByBook: migrate(persisted.memoriesByBook),
+        cachedPagesByBook: migrate(persisted.cachedPagesByBook) };
+    },
   ),
 );

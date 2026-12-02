@@ -1,3 +1,5 @@
+import { KnowledgeNotes } from "./KnowledgeNotes";
+import { DETAIL_LEVELS, narrationCacheKey } from "@app/core/storyteller";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Slider } from "@/components/ui/slider";
@@ -21,7 +23,6 @@ import { useTTSStore } from "@/stores/tts-store";
 import { useStorytellerStore } from "@app/core/stores";
 import type {
   StorytellerBookMemory,
-  StorytellerCondensation,
   StorytellerForeshadowingMode,
   StorytellerImageQuality,
   StorytellerNarrationLanguage,
@@ -38,6 +39,7 @@ import {
 } from "@app/core/tts";
 import { cn } from "@app/core/utils";
 import {
+  GripHorizontal,
   BookOpenText,
   Brain,
   ChevronDown,
@@ -121,16 +123,33 @@ export function StorytellerOverlay({
   const { t, i18n } = useTranslation();
   const settings = useStorytellerStore((s) => s.settings);
   const updateSettings = useStorytellerStore((s) => s.updateSettings);
+  const scope = narrationCacheKey(bookId, settings);
   const memory: StorytellerBookMemory | null = useStorytellerStore(
-    (s) => s.memoriesByBook[bookId] ?? null,
+    (s) => s.memoriesByBook[scope] ?? null,
   );
   const cachedPageCount = useStorytellerStore(
-    (s) => Object.keys(s.cachedPagesByBook[bookId] ?? {}).length,
+    (s) => Object.keys(s.cachedPagesByBook[scope] ?? {}).length,
   );
 
   const ttsConfig = useTTSStore((s) => s.config);
   const updateTTSConfig = useTTSStore((s) => s.updateConfig);
 
+  const panelRef = useRef<HTMLDivElement>(null);
+  type Position = { x: number; y: number };
+  const drag = useRef<{ clientX: number; clientY: number; position: Position } | null>(null);
+  const [dragPosition, setDragPosition] = useState<Position | null>(null);
+  const position = dragPosition ?? settings.panelPosition;
+  const clamp = (value: number) => Math.max(0, Math.min(1, value));
+  const move = (clientX: number, clientY: number) => {
+    const panel = panelRef.current;
+    const parent = panel?.parentElement;
+    if (!panel || !parent || !drag.current) return position;
+    const from = drag.current;
+    return {
+      x: clamp(from.position.x + (clientX - from.clientX) / Math.max(1, parent.clientWidth - panel.offsetWidth)),
+      y: clamp(from.position.y + (clientY - from.clientY) / Math.max(1, parent.clientHeight - panel.offsetHeight)),
+    };
+  };
   const [subtitlesExpanded, setSubtitlesExpanded] = useState(false);
   const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([]);
   const activeSentenceRef = useRef<HTMLSpanElement | null>(null);
@@ -181,11 +200,12 @@ export function StorytellerOverlay({
           ? t("storyteller.personaMentor")
           : t("storyteller.personaCustom");
 
+  const physical = pageLabel.match(/^(\d+)\s*\/\s*(\d+)$/);
   const statusText =
     phase === "preparing"
       ? t("storyteller.preparing")
       : phase === "turning"
-        ? t("storyteller.playing")
+        ? (i18n.language.startsWith("zh") ? "正在翻页…" : "Turning page…")
         : phase === "playing"
           ? t("storyteller.playing")
           : phase === "paused"
@@ -201,7 +221,43 @@ export function StorytellerOverlay({
 
   return (
     <TooltipProvider delayDuration={250}>
-      <div className="pointer-events-none absolute inset-x-0 bottom-3 z-[55] flex flex-col items-center gap-2 px-4">
+      <div className="pointer-events-none absolute inset-2 bottom-10 z-[55]">
+      <div ref={panelRef} data-story-panel="" className={cn("absolute flex max-h-full max-w-full flex-col items-center gap-1.5",
+        settings.panelCollapsed ? "w-max" : "w-[min(48rem,100%)]")}
+        style={{ left: position.x * 100 + "%", top: position.y * 100 + "%",
+          transform: "translate(" + (-position.x * 100) + "%," + (-position.y * 100) + "%)",
+          opacity: settings.panelOpacity }}>
+        <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-border/60 bg-background/95 px-2 py-0.5 text-xs shadow">
+          <button type="button" aria-label={t("storyteller.movePanel")} title={t("storyteller.movePanel")}
+            className="touch-none cursor-grab rounded p-1 active:cursor-grabbing"
+            onPointerDown={event => {
+              if (event.button !== 0) return;
+              event.currentTarget.setPointerCapture(event.pointerId);
+              drag.current = { clientX: event.clientX, clientY: event.clientY, position };
+            }}
+            onPointerMove={event => { if (drag.current) setDragPosition(move(event.clientX, event.clientY)); }}
+            onPointerUp={event => {
+              if (drag.current) updateSettings({ panelPosition: move(event.clientX, event.clientY) });
+              drag.current = null;
+              setDragPosition(null);
+            }}
+            onLostPointerCapture={() => { drag.current = null; setDragPosition(null); }}
+            onKeyDown={event => {
+              const offset = { ArrowLeft: [-0.05,0], ArrowRight: [0.05,0], ArrowUp: [0,-0.05], ArrowDown: [0,0.05] }[event.key];
+              if (offset) { event.preventDefault(); event.stopPropagation();
+                updateSettings({ panelPosition: { x: clamp(position.x + offset[0]), y: clamp(position.y + offset[1]) } }); }
+            }}><GripHorizontal size={16} /></button>
+          {settings.panelCollapsed && <><span>{pageLabel}</span><Button size="icon" variant="ghost" className="h-7 w-7"
+            aria-label={t(isPlaying ? "storyteller.paused" : "storyteller.playing")} onClick={onPlayPause}>
+            {isPlaying ? <Pause size={15}/> : <Play size={15}/>}</Button></>}
+          <button className="rounded p-1" type="button" aria-expanded={!settings.panelCollapsed}
+            title={t(settings.panelCollapsed ? "storyteller.expandPanel" : "storyteller.collapsePanel")}
+            aria-label={t(settings.panelCollapsed ? "storyteller.expandPanel" : "storyteller.collapsePanel")}
+            onClick={() => updateSettings({ panelCollapsed: !settings.panelCollapsed })}>
+            {settings.panelCollapsed ? <ChevronDown size={15}/> : <ChevronUp size={15}/>}
+          </button>
+        </div>
+        {!settings.panelCollapsed && <>
         {/* Live Storyteller Subtitle / Teleprompter Card */}
         {settings.showSubtitles && (
           <div className="pointer-events-auto w-full max-w-3xl rounded-2xl border border-border/60 bg-background/92 px-4 py-2.5 shadow-lg backdrop-blur-md transition-all">
@@ -464,6 +520,7 @@ export function StorytellerOverlay({
                   size="icon"
                   className="h-8 w-8 rounded-full"
                   aria-label={t("storyteller.prevPage")}
+                  disabled={Boolean(physical && Number(physical[1]) <= 1)}
                   onClick={() => void onPrevPage()}
                 >
                   <SkipBack className="h-3.5 w-3.5" />
@@ -508,6 +565,7 @@ export function StorytellerOverlay({
                   size="icon"
                   className="h-8 w-8 rounded-full"
                   aria-label={t("storyteller.nextPage")}
+                  disabled={Boolean(physical && Number(physical[1]) >= Number(physical[2]))}
                   onClick={() => void onNextPage()}
                 >
                   <SkipForward className="h-3.5 w-3.5" />
@@ -530,6 +588,10 @@ export function StorytellerOverlay({
               </TooltipTrigger>
               <TooltipContent>{t("storyteller.clearPageCache")}</TooltipContent>
             </Tooltip>
+            <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full"
+              aria-label={t("storyteller.clearAllCache")} title={t("storyteller.clearAllCache")}
+              onClick={onClearAllCache}><Trash2 size={15}/></Button>
+
           </div>
 
           {/* Right: Rate + Voice + Storyteller Settings + Close */}
@@ -721,6 +783,8 @@ export function StorytellerOverlay({
             </Tooltip>
           </div>
         </div>
+        </>}
+      </div>
       </div>
     </TooltipProvider>
   );
@@ -733,7 +797,7 @@ function StorytellerSettingsPanel({
   settings: StorytellerSettings;
   onUpdate: (updates: Partial<StorytellerSettings>) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   const personaOptions: Array<{
     id: StorytellerPersona;
@@ -761,11 +825,9 @@ function StorytellerSettingsPanel({
     },
   ];
 
-  const condensationOptions: Array<{ id: StorytellerCondensation; label: string }> = [
-    { id: "faithful", label: t("storyteller.condensationFaithful") },
-    { id: "balanced", label: t("storyteller.condensationBalanced") },
-    { id: "concise", label: t("storyteller.condensationConcise") },
-  ];
+  const condensationOptions = DETAIL_LEVELS.map(([id, zh, en]) => ({
+    id, label: i18n.language.startsWith("zh") ? zh : en,
+  }));
 
   const foreshadowOptions: Array<{ id: StorytellerForeshadowingMode; label: string }> = [
     { id: "off", label: t("storyteller.foreshadowOff") },
@@ -798,6 +860,22 @@ function StorytellerSettingsPanel({
         <h3 className="text-xs font-semibold text-foreground">{t("storyteller.settingsTitle")}</h3>
       </div>
 
+      <fieldset className="space-y-1.5">
+        <legend className="text-xs font-medium">{t("storyteller.perspective")}</legend>
+        <div className="flex gap-2">{(["original", "third"] as const).map(value =>
+          <Button key={value} size="sm" variant={settings.perspective === value ? "default" : "secondary"}
+            aria-pressed={settings.perspective === value} onClick={() => onUpdate({ perspective: value })}>
+            {t(value === "original" ? "storyteller.originalPerspective" : "storyteller.thirdPerspective")}
+          </Button>)}</div>
+        <p className="text-[11px] text-muted-foreground">{t("storyteller.cachePolicy")}</p>
+      </fieldset>
+      <label className="flex items-center gap-2 text-xs">
+        {t("storyteller.panelOpacity")}
+        <input type="range" min={35} max={100} step={5} value={Math.round(settings.panelOpacity * 100)}
+          aria-label={t("storyteller.panelOpacity")} onChange={e => onUpdate({ panelOpacity: Number(e.target.value) / 100 })} />
+        <span>{Math.round(settings.panelOpacity * 100)}%</span>
+      </label>
+      <KnowledgeNotes />
       {/* Persona */}
       <div className="space-y-1.5">
         <div className="text-[11px] font-medium text-muted-foreground">

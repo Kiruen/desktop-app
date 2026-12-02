@@ -1,4 +1,5 @@
-import type { StorySourceCue } from "@app/core/storyteller";
+import { invoke as invokeNative } from "@tauri-apps/api/core";
+import type { ScanRow, StorySourceCue } from "@app/core/storyteller";
 import { useBookShortcuts } from "@/hooks/reader/useBookShortcuts";
 import { useFoliateEvents } from "@/hooks/reader/useFoliateEvents";
 import type { FoliateView } from "@/hooks/reader/useFoliateView";
@@ -767,7 +768,9 @@ export interface FoliateViewerHandle {
   goToHref: (href: string) => void;
   goToFraction: (fraction: number) => void;
   goToCFI: (cfi: string) => Promise<void>;
-  goToIndex: (index: number) => void;
+  goToIndex: (index: number) => Promise<void>;
+  getPageDocuments: () => Array<{ index: number; doc: Document }>;
+  getFixedPage: () => { index: number; count: number } | null;
   highlightCFITemporarily: (cfi: string, duration?: number) => void;
   // biome-ignore lint: foliate-js annotation format
   addAnnotation: (annotation: any, remove?: boolean) => void;
@@ -1824,15 +1827,27 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
               normalizeTTSSegmentText(liveDoc?.querySelector(".textLayer")?.textContent);
           }
           if (pageInputMode === "text" && !combinedText.trim()) throw new Error("本页没有可提取的文字，请在说书设置中选择智能或截图模式。");
+          let scanText: string[] | undefined;
+          let scanRegions: ScanRow[][] | undefined;
           let pageImages: string[] | undefined;
           if (pageInputMode === "image" || (pageInputMode === "smart" && !combinedText.trim())) {
             const section = bookDoc.sections?.[firstIdx] as
-              { renderStoryImage?: (quality: StorytellerImageQuality) => Promise<string> } | undefined;
+              { renderStoryImage?: (quality: StorytellerImageQuality) => Promise<{ url: string; ocrUrl?: string; regions: ScanRow[][] }> } | undefined;
             const image = section?.renderStoryImage
               ? await section.renderStoryImage(imageQuality)
-              : liveDoc && await captureFixedPageAsDataUrl(liveDoc, imageQuality);
-            if (!image) throw new Error("无法读取本页画面");
-            pageImages = [image];
+              : { url: liveDoc && await captureFixedPageAsDataUrl(liveDoc, imageQuality), regions: [], ocrUrl: undefined };
+            if (!image?.url) throw new Error("无法读取本页画面");
+            pageImages = [image.url];
+            scanRegions = image.regions;
+            if (image.ocrUrl && scanRegions.length) {
+              const lines = await invokeNative<Array<{ text: string; x: number; y: number }>>(
+                "recognize_story_lines", { jpeg: image.ocrUrl.split(",")[1] },
+              ).catch(() => []);
+              scanText = image.regions.map(rows => lines.filter(line => rows.some(row =>
+                line.y >= row.y - 0.002 && line.y <= row.y + row.h + 0.002 &&
+                line.x >= row.x - 0.012 && line.x <= row.x + row.w + 0.012))
+                .map(line => line.text).join(" ").replace(/([\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g, "$1"));
+            }
           }
 
           const upcomingParts: string[] = [];
@@ -1849,6 +1864,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             chapterTitle: spreadOffset || options?.sectionIndex !== undefined ? "" : chapterTitle,
             currentText: combinedText,
             pageImages,
+            scanRegions,
+            scanText,
             upcomingText: upcomingParts.join("\n\n").slice(0, 1200),
             isLastPage: totalSections > 0 ? lastIdx >= totalSections - 1 : true,
             sectionIndex: firstIdx,
@@ -1954,8 +1971,17 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         goToCFI: async (cfi: string) => {
           await viewRef.current?.goTo(cfi);
         },
-        goToIndex: (index: number) => {
-          viewRef.current?.goTo(index);
+        getPageDocuments: () => getRendererContents(viewRef.current).flatMap(item =>
+          item.doc && item.visible !== false && typeof item.index === "number"
+            ? [{ index: item.index, doc: item.doc }] : []),
+        getFixedPage: () => {
+          const view = viewRef.current;
+          const renderer = view?.renderer as { index?: number } | undefined;
+          if (!isFixedLayout || typeof renderer?.index !== "number" || renderer.index < 0) return null;
+          return { index: renderer.index, count: bookDoc.sections?.length ?? 0 };
+        },
+        goToIndex: async (index: number) => {
+          await viewRef.current?.goTo(index);
         },
         highlightCFITemporarily: (cfi: string, duration = 1000) => {
           const view = viewRef.current;
@@ -2053,7 +2079,10 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             if (!canvas) continue;
             const page = canvas.getBoundingClientRect();
             let rects: Array<{ left: number; top: number; width: number; height: number }> = [];
-            if ("top" in cue) {
+            if ("rows" in cue) {
+              rects = cue.rows.map(row => ({ left: page.left + row.x * page.width, top: page.top + row.y * page.height,
+                width: row.w * page.width, height: row.h * page.height }));
+            } else if ("top" in cue) {
               rects = [{ left: page.left, top: page.top + page.height * cue.top / 100,
                 width: page.width, height: page.height * (cue.bottom - cue.top) / 100 }];
             } else {
@@ -2079,6 +2108,17 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
                 left: rect.left + (doc.defaultView?.scrollX ?? 0) + "px", top: rect.top + (doc.defaultView?.scrollY ?? 0) + "px",
                 width: rect.width + "px", height: rect.height + "px",
                 background: "rgba(255, 191, 45, .32)", borderRadius: "2px", zIndex: "5" });
+              // The page canvas fills its own fixed-layout document. Keep scan rectangles
+              // proportional when PDF.js changes the backing canvas after a zoom.
+              if ("rows" in cue && page.width && page.height) {
+                const bodyRect = doc.body.getBoundingClientRect();
+                if (Math.abs(bodyRect.width - page.width) <= 2 && Math.abs(bodyRect.height - page.height) <= 2) {
+                  mark.style.left = 100 * (rect.left - page.left) / page.width + "%";
+                  mark.style.top = 100 * (rect.top - page.top) / page.height + "%";
+                  mark.style.width = 100 * rect.width / page.width + "%";
+                  mark.style.height = 100 * rect.height / page.height + "%";
+                }
+              }
               doc.body.append(mark);
             }
           }

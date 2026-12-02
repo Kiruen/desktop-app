@@ -1,5 +1,6 @@
 mod db;
 mod local_http;
+mod story_ocr;
 mod storage;
 mod sync;
 mod transfer;
@@ -124,6 +125,7 @@ pub fn run() {
             vector::vector_rebuild,
             vector::vector_reinit,
             vector::vector_shutdown,
+            story_ocr::recognize_story_lines,
             local_http::local_http_fetch,
             local_http::cancel_local_http,
             get_webview_version,

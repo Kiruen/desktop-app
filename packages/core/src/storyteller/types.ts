@@ -4,7 +4,22 @@
 
 export type StorytellerPersona = "bedtime" | "storyteller" | "mentor" | "custom";
 
-export type StorytellerCondensation = "faithful" | "balanced" | "concise";
+export const DETAIL_LEVELS = [
+  ["expanded", "延伸详讲", "Extended", "沿原文展开，解释背景、术语、因果，可给一个明确标为类比的例子。约450至600字。", 1400],
+  ["guided", "逐段导读", "Guided", "逐段解释，每段给出重点与上下文。约350至450字。", 1100],
+  ["detailed", "细节详解", "Detailed", "解释关键细节和段落间关系。约280至350字。", 900],
+  ["faithful", "忠实复述", "Faithful", "忠实复述，保留事件顺序和关键细节。约210至280字。", 720],
+  ["narrative", "连贯讲述", "Narrative", "把主线讲连贯，保留一个代表性细节。约170至210字。", 600],
+  ["balanced", "均衡", "Balanced", "均衡讲述本页重点与必要背景。约120至170字。", 480],
+  ["focused", "重点导读", "Focused", "围绕两个重点，略去次要例子。约90至120字。", 380],
+  ["concise", "简明", "Concise", "用三四句讲述主要内容。约65至90字。", 310],
+  ["brief", "摘要", "Brief", "只讲最重要的因果或发现。约45至65字。", 240],
+  ["gist", "十几秒要点", "Quick gist", "一至两句，约30至45个汉字或20至30个英文词，适合十几秒内讲完。", 180],
+] as const;
+export type StorytellerCondensation = typeof DETAIL_LEVELS[number][0];
+export function detailLevel(value: StorytellerCondensation) {
+  return DETAIL_LEVELS.find(level => level[0] === value) ?? DETAIL_LEVELS[5];
+}
 
 export type StorytellerForeshadowingMode = "off" | "occasional" | "every-page";
 
@@ -16,6 +31,10 @@ export type StorytellerImageQuality = "low" | "medium" | "high";
 
 export interface StorytellerSettings {
   /** Narrator persona style */
+  perspective: "original" | "third";
+  panelOpacity: number;
+  panelCollapsed: boolean;
+  panelPosition: { x: number; y: number };
   persona: StorytellerPersona;
   /** Custom persona prompt used when persona === "custom" */
   customPersonaPrompt: string;
@@ -45,6 +64,10 @@ export interface StorytellerSettings {
 }
 
 export const DEFAULT_STORYTELLER_SETTINGS: StorytellerSettings = {
+  perspective: "original",
+  panelOpacity: 1,
+  panelCollapsed: false,
+  panelPosition: { x: 0.5, y: 1 },
   persona: "bedtime",
   customPersonaPrompt: "",
   condensation: "balanced",
@@ -109,6 +132,8 @@ export interface StorytellerPageSnapshot {
   /** Clean text extracted from the currently visible page(s) */
   currentText: string;
   /** Optional base64 image data URLs for scanned/image-only or screenshot-mode PDF pages */
+  scanRegions?: ScanRow[][];
+  scanText?: string[];
   pageImages?: string[];
   /** Optional peek-ahead text from subsequent pages for foreshadowing */
   upcomingText: string;
@@ -140,4 +165,14 @@ export interface StorytellerNarrationResult {
   fromCache?: boolean;
 }
 
-export type StorySourceCue = { text: string } | { top: number; bottom: number };
+export type ScanRow = { x: number; y: number; w: number; h: number };
+export type StorySourceCue = { text: string } | { top: number; bottom: number } | { rows: ScanRow[] };
+
+/** Only settings which change the submitted page or narration instructions belong here. */
+export function narrationCacheKey(bookId: string, settings: StorytellerSettings) {
+  return JSON.stringify([bookId, settings.perspective, settings.persona,
+    settings.persona === "custom" ? settings.customPersonaPrompt.trim() : "",
+    settings.condensation, settings.narrationLanguage, settings.foreshadowing,
+    settings.foreshadowing === "off" ? 0 : settings.spoilerHorizonPages,
+    settings.pageInputMode, settings.pageInputMode === "text" ? "" : settings.imageQuality]);
+}

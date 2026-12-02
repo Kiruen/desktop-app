@@ -11,9 +11,19 @@ import {
   splitStorytellerSpeech,
 } from "../narrator";
 import { buildStorytellerPrompts } from "../prompt";
-import { DEFAULT_STORYTELLER_SETTINGS } from "../types";
+import { DEFAULT_STORYTELLER_SETTINGS, narrationCacheKey } from "../types";
 
 describe("storyteller prompt, cache & narrator", () => {
+  it("shares scripts across display settings and keys only effective narration options", () => {
+    const base = DEFAULT_STORYTELLER_SETTINGS;
+    const scope = (settings: Partial<typeof base>) => narrationCacheKey("book", { ...base, ...settings });
+    expect(scope({panelOpacity: 0.4, panelCollapsed: true, panelPosition: {x: 0, y: 0},
+      showSubtitles: false, highlightSource: false, pageTurnDelayMs: 25, prefetchCount: 4,
+      customPersonaPrompt: "unused", imageQuality: "high"})).toBe(scope({}));
+    expect(scope({perspective: "third"})).not.toBe(scope({}));
+    expect(scope({foreshadowing: "off", spoilerHorizonPages: 1})).toBe(scope({foreshadowing: "off", spoilerHorizonPages: 5}));
+    expect(scope({pageInputMode: "image", imageQuality: "high"})).not.toBe(scope({pageInputMode: "image"}));
+  });
   it("maps narration to the cited passage or screenshot region and clears transitions", () => {
     const script = "[2]改写。 [0]伏笔。 [1]回顾。 [y21-38]插画。 [y99-20]无效。";
     expect(narrationCues(script, ["改写。", "伏笔。", "回顾。", "插画。", "无效。"], ["甲", "乙"]))
@@ -196,6 +206,19 @@ describe("storyteller prompt, cache & narrator", () => {
       hook: result.cliffhangerNote,
     });
 
+    const objective = await generateStorytellerNarrationStream({
+      aiConfig, bookTitle: "回忆录",
+      snapshot: { pageKey: "fixed:1", pageLabel: "2 / 2", chapterTitle: "",
+        currentText: "我叫林秋。我当时怀疑门是周明打开的，但我没看见是谁开的。",
+        upcomingText: "", isLastPage: true, sectionIndex: 1, totalSections: 2 },
+      settings: { ...DEFAULT_STORYTELLER_SETTINGS, perspective: "third", persona: "mentor",
+        narrationLanguage: "zh", condensation: "concise", foreshadowing: "off" },
+    });
+    expect(objective.script).toContain("林秋");
+    expect(objective.script).toContain("周明");
+    expect(objective.script).toMatch(/怀疑|猜|可能|也许|以为|推测/);
+    expect(objective.script).not.toMatch(/我当时|我怀疑|我叫林秋/);
+    console.log("Third-person retelling:", objective.script);
     expect(result.script.length).toBeGreaterThan(10);
     expect(result.speechSegments.length).toBeGreaterThanOrEqual(1);
     expect(result.promptPreview?.firstSentenceMs ?? 0).toBeGreaterThan(0);

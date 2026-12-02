@@ -307,10 +307,21 @@ export class FixedLayout extends HTMLElement {
       if (center === section) return { index, side: "center" };
     }
   }
-  async goToSpread(index, side, reason) {
+  #navigation = Promise.resolve();
+  goToSpread(index, side, reason) {
+    const move = this.#navigation.then(() => this.#displaySpread(index, side, reason));
+    this.#navigation = move.catch(() => {});
+    return move;
+  }
+  async #displaySpread(index, side, reason) {
     if (index < 0 || index > this.#spreads.length - 1) return;
     if (index === this.#index) {
-      this.#render(side);
+      const spread = this.#spreads[index];
+      if (side && spread[side] && side !== this.#side) {
+        this.#side = side;
+        this.#render();
+        this.#reportLocation(reason ?? "page");
+      }
       return;
     }
     this.#index = index;

@@ -25,10 +25,10 @@ export async function ollamaRequest(endpoint: AIEndpoint, route: "ps" | "chat" |
 }
 
 export async function* ollamaNarration(endpoint: AIEndpoint, model: string, system: string,
-  prompt: string, images: string[] | undefined, temperature: number, signal: AbortSignal) {
+  prompt: string, images: string[] | undefined, temperature: number, signal: AbortSignal, outputLimit = 480) {
   const response = await ollamaRequest(endpoint, "chat", {
     model, stream: true, think: false, keep_alive: -1,
-    options: { temperature, num_ctx: 4096, num_predict: 480 },
+    options: { temperature, num_ctx: 4096, num_predict: outputLimit },
     messages: [{ role: "system", content: system }, { role: "user", content: prompt,
       ...(images?.length ? { images: images.map(image => image.slice(image.indexOf(",") + 1)) } : {}) }],
   }, signal);

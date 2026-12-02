@@ -1,9 +1,11 @@
+import { detailLevel } from "./types";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { ollamaNarration } from "../ai/ollama";
 import { createChatModel, resolveActiveEndpoint } from "../ai/llm-provider";
 import type { AIConfig } from "../types";
 import { buildStorytellerPrompts } from "./prompt";
 import type {
+  ScanRow,
   StorySourceCue,
   StorytellerBookMemory,
   StorytellerNarrationResult,
@@ -248,7 +250,7 @@ function estimateImageBytes(dataUrls?: string[]): number {
   return dataUrls.reduce((acc, url) => acc + Math.round((url.length * 3) / 4), 0);
 }
 
-export function narrationCues(raw: string, segments: string[], blocks: string[]): Array<StorySourceCue | null> {
+export function narrationCues(raw: string, segments: string[], blocks: string[], scanRegions?: ScanRow[][], scanText?: string[]): Array<StorySourceCue | null> {
   const body = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").split("---SUMMARY---")[0];
   const markers = [...body.matchAll(/\[(\d+|y\d{1,3}-\d{1,3})\]/g)];
   const normalize = (text: string) => sanitizeSpokenScript(text).replace(/\s/g, "");
@@ -257,7 +259,10 @@ export function narrationCues(raw: string, segments: string[], blocks: string[])
   const regions = markers.map(marker => {
     const tag = marker[1];
     let cue: StorySourceCue | null = null;
-    if (tag.startsWith("y")) {
+    if (scanRegions?.length) {
+      const rows = scanRegions[Number(tag) - 1];
+      if (rows?.length) cue = { rows };
+    } else if (tag.startsWith("y")) {
       const [top, bottom] = tag.slice(1).split("-").map(Number);
       if (top >= 0 && bottom <= 100 && top < bottom) cue = { top, bottom };
     } else if (blocks[Number(tag) - 1]) cue = { text: blocks[Number(tag) - 1] };
@@ -268,7 +273,24 @@ export function narrationCues(raw: string, segments: string[], blocks: string[])
     const index = spoken.indexOf(text, cursor);
     if (index < 0) return null;
     cursor = index + text.length;
-    return regions.filter(region => region.offset <= index).pop()?.cue ??
+    const cited = regions.filter(region => region.offset <= index).pop();
+    if (cited && !cited.cue) return null;
+    const sources = scanRegions?.length ? scanText : blocks;
+    if (sources?.some(Boolean) && (!cited?.cue || scanRegions?.length)) {
+      const grams = (value: string) => {
+        const chars = value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+        return new Set(Array.from({ length: Math.max(0, chars.length - 1) }, (_, i) => chars.slice(i, i + 2)));
+      };
+      const query = grams(segment);
+      const ranked = sources.map((source, i) => {
+        const matches = [...grams(source)].filter(gram => query.has(gram)).length;
+        return { i, matches };
+      }).sort((a,b) => b.matches - a.matches);
+      if (ranked[0].matches >= 3 && ranked[0].matches >= (ranked[1]?.matches ?? 0) + 2) {
+        return scanRegions?.length ? { rows: scanRegions[ranked[0].i] } : { text: blocks[ranked[0].i] };
+      }
+    }
+    return cited?.cue ??
       (!markers.length && blocks.length === 1 ? { text: blocks[0] } : null);
   });
 }
@@ -312,7 +334,11 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams) {
     settings,
   });
 
-  const userPrompt = basePrompt + (hasPageImages
+  const userPrompt = basePrompt + (snapshot.scanRegions?.length
+    ? "\n图左蓝色编号对应原文段落。每句前标来源编号，如[3]。伏笔或无法定位标[0]。" +
+      (snapshot.scanText?.some(Boolean) ? "\n段落索引：\n" + snapshot.scanText.map((text, i) =>
+        text ? "[" + (i + 1) + "] " + text.slice(0, 64) : "").filter(Boolean).join("\n").slice(0, 1400) : "")
+    : hasPageImages
     ? "\n每句前标注画面中对应段落的纵向百分比，如[y12-18]。过渡或伏笔标[0]。"
     : "\n每句前标来源编号，如[1]。过渡或伏笔标[0]。");
   const humanMessage = hasPageImages
@@ -371,12 +397,13 @@ export async function generateStorytellerNarrationStream(
 
   try {
     const { endpoint, model } = resolveActiveEndpoint(aiConfig);
-    const temperature = settings.persona === "mentor" ? 0.55 : 0.75;
+    const temperature = settings.perspective === "third" ? 0.25 : settings.persona === "mentor" ? 0.55 : 0.75;
+    const outputLimit = detailLevel(settings.condensation)[4];
     const stream = endpoint.provider === "ollama" && !endpoint.useExactRequestUrl
       ? ollamaNarration(endpoint, model, prepared.systemPrompt, prepared.userPrompt,
-          snapshot.pageImages, temperature, linked.signal)
+          snapshot.pageImages, temperature, linked.signal, outputLimit)
       : await (await createChatModel(aiConfig, {
-          temperature, deepThinking: false, maxTokens: 480, streaming: true,
+          temperature, deepThinking: false, maxTokens: outputLimit, streaming: true,
         })).stream(prepared.messages, { signal: linked.signal });
     let fullOutput = "";
     let firstSentence = "";
@@ -407,7 +434,7 @@ export async function generateStorytellerNarrationStream(
         if (sentenceMatch) {
           firstSentence = sentenceMatch[0].trim();
           firstSentenceMs = Math.round(performance.now() - startedAt);
-          onFirstSentence?.(firstSentence, narrationCues(fullOutput, [firstSentence], prepared.sourceBlocks)[0]);
+          onFirstSentence?.(firstSentence, narrationCues(fullOutput, [firstSentence], prepared.sourceBlocks, snapshot.scanRegions, snapshot.scanText)[0]);
         }
       }
     }
@@ -424,7 +451,7 @@ export async function generateStorytellerNarrationStream(
 
     if (!firstSentence && speechSegments[0]) {
       firstSentenceMs = durationMs;
-      onFirstSentence?.(speechSegments[0], narrationCues(fullOutput, speechSegments, prepared.sourceBlocks)[0]);
+      onFirstSentence?.(speechSegments[0], narrationCues(fullOutput, speechSegments, prepared.sourceBlocks, snapshot.scanRegions, snapshot.scanText)[0]);
     }
 
     promptPreview.durationMs = durationMs;
@@ -435,7 +462,7 @@ export async function generateStorytellerNarrationStream(
       pageLabel: snapshot.pageLabel,
       script: parsed.script,
       speechSegments: speechSegments.length > 0 ? speechSegments : [parsed.script],
-      sourceCues: narrationCues(fullOutput, speechSegments, prepared.sourceBlocks),
+      sourceCues: narrationCues(fullOutput, speechSegments, prepared.sourceBlocks, snapshot.scanRegions, snapshot.scanText),
       updatedSummary: parsed.updatedSummary,
       cliffhangerNote: parsed.cliffhangerNote,
       sourceExcerpt: prepared.trimmedCurrent.slice(0, 220),

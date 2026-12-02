@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -24,8 +25,8 @@ interface CommandArgs {
   url?: string;
 }
 
-export async function installDesktopFixture(page: Page, options: { storyteller?: boolean; live?: boolean; inputMode?: "image" | "smart" | "text"; prefetch?: boolean } = {}) {
-  const files = new Map<string, Buffer>([[fixturePath, makePdf()]]);
+export async function installDesktopFixture(page: Page, options: { storyteller?: boolean; live?: boolean; inputMode?: "image" | "smart" | "text"; prefetch?: boolean; double?: boolean; pdfPath?: string; personaPrompt?: string } = {}) {
+  const files = new Map<string, Buffer>([[fixturePath, options.pdfPath ? readFileSync(options.pdfPath) : makePdf()]]);
   const directories = new Set<string>(["/", root, "/fixtures"]);
   const databases = new Map<string, DatabaseSync>();
   const unknownCommands: string[] = [];
@@ -59,7 +60,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
       fontTheme: "system",
       useBookFonts: true,
       viewMode: "paginated",
-      paginatedLayout: "single",
+      paginatedLayout: options.double ? "double" : "single",
       fixedLayoutZoom: 1,
       pageMargin: 40,
       paragraphSpacing: 16,
@@ -74,7 +75,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
   })));
   if (options.storyteller) {
     files.set(root + "/app-store/storyteller.json", Buffer.from(JSON.stringify({
-      settings: { pageInputMode: options.inputMode || "text", foreshadowing: "off", prefetchNextPage: options.prefetch || false, preferDoublePageSpread: false, pageTurnDelayMs: 2500 },
+      settings: { ...(options.personaPrompt ? { persona: "custom", customPersonaPrompt: options.personaPrompt } : {}), pageInputMode: options.inputMode || "text", foreshadowing: "off", prefetchNextPage: options.prefetch || false, preferDoublePageSpread: Boolean(options.double), pageTurnDelayMs: 2500 },
     })));
   }
 
@@ -149,6 +150,9 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
     const values = params.values ?? [];
 
     switch (command) {
+      case "recognize_story_lines":
+        return options.pdfPath && options.pdfPath === process.env.STORY_SCAN_PDF && process.env.STORY_OCR_RESULT
+          ? JSON.parse(readFileSync(process.env.STORY_OCR_RESULT, "utf8")) : [];
       case "cancel_local_http":
         liveRequests.get((params as {requestId: string}).requestId)?.abort();
         return;
@@ -161,6 +165,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
         return posix.basename(path);
       case "plugin:path|dirname":
         return posix.dirname(path);
+      case "plugin:dialog|save": return "/fixtures/edited.pdf";
       case "plugin:dialog|open":
         return [fixturePath];
       case "plugin:fs|exists":
@@ -356,6 +361,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
     unknownCommands,
     storyRequests,
     cachedNarrations,
+    exportedPdf: () => files.get("/fixtures/edited.pdf"),
     settings: () => JSON.parse(read(root + "/app-store/storyteller.json").toString("utf8")).settings,
     savedNarrations: () => cachedNarrations().length,
     books() {
