@@ -1,0 +1,28 @@
+{
+  "name": "desktop-workspace",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "dev": "pnpm --filter app dev",
+    "build": "pnpm --filter app build",
+    "typecheck": "pnpm --filter app exec tsc --noEmit",
+    "test": "pnpm --filter @app/core test",
+    "test:e2e": "playwright test",
+    "tauri": "pnpm --filter app tauri"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.0",
+    "@playwright/test": "1.62.1"
+  },
+  "pnpm": {
+    "overrides": {
+      "react": "19.1.0",
+      "react-dom": "19.1.0",
+      "@types/react": "19.1.17"
+    },
+    "patchedDependencies": {
+      "@langchain/core": "patches/@langchain__core.patch"
+    }
+  },
+  "packageManager": "pnpm@9.15.0"
+}

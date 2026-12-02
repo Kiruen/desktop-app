@@ -1,0 +1,463 @@
+import { HumanMessage, SystemMessage } from "@langchain/core/messages";
+import { createChatModel } from "../ai/llm-provider";
+import type { AIConfig } from "../types";
+import { buildStorytellerPrompts } from "./prompt";
+import type {
+  StorytellerBookMemory,
+  StorytellerNarrationResult,
+  StorytellerPageSnapshot,
+  StorytellerPromptPreview,
+  StorytellerSettings,
+} from "./types";
+
+const MAX_CURRENT_TEXT_CHARS = 1800;
+const MAX_UPCOMING_TEXT_CHARS = 450;
+const MAX_SUMMARY_CHARS = 240;
+const DEFAULT_STREAM_TIMEOUT_MS = 45_000;
+
+function createLinkedAbortController(
+  externalSignal?: AbortSignal,
+  timeoutMs = DEFAULT_STREAM_TIMEOUT_MS,
+): { signal: AbortSignal; bump: () => void; cleanup: () => void; didTimeout: () => boolean } {
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const armTimer = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(
+        new Error(`Storyteller LLM request timed out after ${Math.round(timeoutMs / 1000)}s`),
+      );
+    }, timeoutMs);
+  };
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason);
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  armTimer();
+
+  return {
+    signal: controller.signal,
+    bump: () => {
+      if (!controller.signal.aborted) armTimer();
+    },
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+    },
+  };
+}
+
+/**
+ * Remove reasoning blocks and markdown formatting artifacts that should never be spoken by TTS.
+ */
+export function sanitizeSpokenScript(text: string): string {
+  return text
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<think>[\s\S]*$/gi, "")
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/[*_`#>~]/g, "")
+    .replace(/^\s*[-•]\s+/gm, "")
+    .replace(/\[[^\]]{1,24}\]/g, "")
+    .replace(/（(?:轻笑|停顿|叹气|压低声音|语气上扬|微笑)[^）]{0,16}）/g, "")
+    .replace(/\((?:laughs?|pause|sighs?|whispers?|chuckles?)[^)]{0,20}\)/gi, "")
+    .replace(/\n{2,}/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+/**
+ * Split narration script into smooth TTS sentence chunks for live subtitle sync.
+ */
+export function splitStorytellerSpeech(script: string): string[] {
+  const normalized = sanitizeSpokenScript(script);
+  if (!normalized) return [];
+
+  const rawPieces = normalized
+    .split(/(?<=[。！？!?；;…\n])/)
+    .map((piece) => piece.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+
+  if (rawPieces.length === 0) return [normalized];
+
+  const merged: string[] = [];
+  for (const piece of rawPieces) {
+    const prev = merged[merged.length - 1];
+    if (prev && (prev.length < 10 || piece.length < 6) && prev.length + piece.length <= 160) {
+      merged[merged.length - 1] =
+        `${prev}${/[\u4e00-\u9fff。！？；，、…]$/.test(prev) ? "" : " "}${piece}`;
+    } else {
+      merged.push(piece);
+    }
+  }
+
+  return merged;
+}
+
+/**
+ * Extract the last 1-2 sentences of a spoken script to feed as verbal continuity into the next page.
+ */
+export function extractNarrationTail(script: string, maxChars = 120): string {
+  const segments = splitStorytellerSpeech(script);
+  if (segments.length === 0) return "";
+  if (segments.length === 1) return segments[0].slice(-maxChars);
+  const lastTwo = segments.slice(-2).join(" ");
+  return lastTwo.length <= maxChars ? lastTwo : segments[segments.length - 1].slice(-maxChars);
+}
+
+export interface ParsedStorytellerOutput {
+  script: string;
+  updatedSummary: string;
+  cliffhangerNote?: string;
+}
+
+function extractFirstJsonObject(text: string): string | null {
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : text.trim();
+
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  return candidate.slice(start, end + 1);
+}
+
+/**
+ * Parse LLM response into structured script + updated memory.
+ * Supports both the fast delimiter format (`---SUMMARY---` / `---HOOK---`)
+ * and JSON responses.
+ */
+export function parseStorytellerResponse(
+  rawText: string,
+  previousSummary = "",
+  fallbackCurrentText = "",
+): ParsedStorytellerOutput {
+  const withoutThink = rawText
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<think>[\s\S]*$/gi, "")
+    .trim();
+
+  // 1. Fast delimiter format: spoken script first, followed by ---SUMMARY--- / ---HOOK---
+  const summaryIdx = withoutThink.indexOf("---SUMMARY---");
+  if (summaryIdx !== -1) {
+    const rawScript = withoutThink.slice(0, summaryIdx).trim();
+    const tail = withoutThink.slice(summaryIdx + "---SUMMARY---".length);
+    const hookIdx = tail.indexOf("---HOOK---");
+    const rawSummary = (hookIdx !== -1 ? tail.slice(0, hookIdx) : tail).trim();
+    const rawHook = hookIdx !== -1 ? tail.slice(hookIdx + "---HOOK---".length).trim() : "";
+
+    const script = sanitizeSpokenScript(rawScript);
+    if (script) {
+      const cleanedHook = rawHook.replace(/^(?:无|none|null|-)\s*$/i, "").trim();
+      return {
+        script,
+        updatedSummary: (rawSummary || previousSummary).slice(0, MAX_SUMMARY_CHARS),
+        cliffhangerNote: cleanedHook || undefined,
+      };
+    }
+  }
+
+  // 2. JSON fallback (if model returned JSON)
+  const jsonCandidate = extractFirstJsonObject(withoutThink);
+  if (jsonCandidate) {
+    try {
+      const parsed = JSON.parse(jsonCandidate) as Record<string, unknown>;
+      const rawScript =
+        typeof parsed.script === "string"
+          ? parsed.script
+          : typeof parsed.narration === "string"
+            ? parsed.narration
+            : "";
+      const script = sanitizeSpokenScript(rawScript);
+      const rawSummary =
+        typeof parsed.updated_summary === "string"
+          ? parsed.updated_summary
+          : typeof parsed.updatedSummary === "string"
+            ? parsed.updatedSummary
+            : "";
+      const cliffhanger =
+        typeof parsed.cliffhanger_note === "string"
+          ? parsed.cliffhanger_note.trim()
+          : typeof parsed.cliffhangerNote === "string"
+            ? parsed.cliffhangerNote.trim()
+            : "";
+
+      if (script) {
+        return {
+          script,
+          updatedSummary: (rawSummary.trim() || previousSummary).slice(0, MAX_SUMMARY_CHARS),
+          cliffhangerNote: cliffhanger || undefined,
+        };
+      }
+    } catch {
+      // Fall through to plain-text recovery
+    }
+  }
+
+  // 3. Plain-text fallback
+  const plainScript = sanitizeSpokenScript(withoutThink);
+  if (plainScript) {
+    const compactSnippet = fallbackCurrentText.replace(/\s+/g, " ").trim().slice(0, 100);
+    const mergedSummary = [previousSummary.trim(), compactSnippet]
+      .filter(Boolean)
+      .join(" ")
+      .slice(-MAX_SUMMARY_CHARS);
+    return {
+      script: plainScript,
+      updatedSummary: mergedSummary,
+    };
+  }
+
+  throw new Error("Storyteller model returned an empty narration script.");
+}
+
+function extractMessageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object" && "text" in part) {
+          return String((part as { text?: unknown }).text ?? "");
+        }
+        return "";
+      })
+      .join("");
+  }
+  return "";
+}
+
+function estimateImageBytes(dataUrls?: string[]): number {
+  if (!dataUrls?.length) return 0;
+  return dataUrls.reduce((acc, url) => acc + Math.round((url.length * 3) / 4), 0);
+}
+
+export interface GenerateStorytellerNarrationParams {
+  aiConfig: AIConfig;
+  bookTitle: string;
+  snapshot: StorytellerPageSnapshot;
+  memory?: StorytellerBookMemory | null;
+  settings: StorytellerSettings;
+  signal?: AbortSignal;
+  /** Maximum request duration in ms before aborting with a clear timeout error */
+  timeoutMs?: number;
+  /** Called as soon as the first spoken sentence is ready during streaming */
+  onFirstSentence?: (firstSentence: string) => void;
+  /** Called incrementally as the spoken script streams in */
+  onScriptStream?: (partialScript: string) => void;
+}
+
+function buildPreparedRequest(params: GenerateStorytellerNarrationParams) {
+  const { bookTitle, snapshot, memory, settings } = params;
+  const trimmedCurrent = snapshot.currentText.trim().slice(0, MAX_CURRENT_TEXT_CHARS);
+  const trimmedUpcoming = snapshot.upcomingText.trim().slice(0, MAX_UPCOMING_TEXT_CHARS);
+  const hasPageImages = Boolean(snapshot.pageImages && snapshot.pageImages.length > 0);
+
+  const { systemPrompt, userPrompt } = buildStorytellerPrompts({
+    bookTitle,
+    chapterTitle: snapshot.chapterTitle,
+    pageLabel: snapshot.pageLabel,
+    currentText: trimmedCurrent,
+    hasPageImages,
+    upcomingText: trimmedUpcoming,
+    runningSummary: memory?.runningSummary?.slice(0, MAX_SUMMARY_CHARS),
+    recentNarrationTail: memory?.recentNarrationTail,
+    isFirstPage: !memory || memory.pagesReadCount === 0,
+    isLastPage: snapshot.isLastPage,
+    settings,
+  });
+
+  const humanMessage = hasPageImages
+    ? new HumanMessage({
+        content: [
+          { type: "text", text: userPrompt },
+          ...(snapshot.pageImages ?? []).map((url) => ({
+            type: "image_url" as const,
+            image_url: { url },
+          })),
+        ],
+      })
+    : new HumanMessage(userPrompt);
+
+  return {
+    systemPrompt,
+    userPrompt,
+    trimmedCurrent,
+    hasPageImages,
+    messages: [new SystemMessage(systemPrompt), humanMessage],
+  };
+}
+
+/**
+ * Stream-generate AI narration for a visible page so the first sentence can start speaking
+ * within seconds while the remainder finishes streaming.
+ */
+export async function generateStorytellerNarrationStream(
+  params: GenerateStorytellerNarrationParams,
+): Promise<StorytellerNarrationResult> {
+  const {
+    aiConfig,
+    snapshot,
+    memory,
+    settings,
+    signal,
+    timeoutMs,
+    onFirstSentence,
+    onScriptStream,
+  } = params;
+  const startedAt = performance.now();
+  const prepared = buildPreparedRequest(params);
+  const linked = createLinkedAbortController(signal, timeoutMs);
+
+  try {
+    const llm = await createChatModel(aiConfig, {
+      temperature: settings.persona === "mentor" ? 0.55 : 0.75,
+      maxTokens: 600,
+      streaming: true,
+    });
+
+    let fullOutput = "";
+    let firstSentenceEmitted = false;
+    let firstSentenceMs: number | undefined;
+
+    const stream = await llm.stream(prepared.messages, { signal: linked.signal });
+    for await (const chunk of stream) {
+      linked.bump();
+      if (linked.signal.aborted) {
+        if (linked.didTimeout()) {
+          throw new Error(
+            `大模型响应超时（超过 ${Math.round((timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS) / 1000)} 秒），请检查本地模型是否负载过高或更换更轻量的模型。`,
+          );
+        }
+        throw new DOMException("Aborted", "AbortError");
+      }
+      const piece = extractMessageText(chunk.content);
+      if (!piece) continue;
+      fullOutput += piece;
+
+      const cleanVisible = fullOutput.split("---SUMMARY---")[0];
+      const sanitized = sanitizeSpokenScript(cleanVisible);
+      if (sanitized) {
+        onScriptStream?.(sanitized);
+      }
+
+      if (!firstSentenceEmitted && sanitized) {
+        const sentenceMatch = sanitized.match(/^[\s\S]{10,}?[。！？!?；;\n]/);
+        if (sentenceMatch) {
+          firstSentenceEmitted = true;
+          firstSentenceMs = Math.round(performance.now() - startedAt);
+          onFirstSentence?.(sentenceMatch[0].trim());
+        }
+      }
+    }
+
+    const durationMs = Math.round(performance.now() - startedAt);
+    const parsed = parseStorytellerResponse(
+      fullOutput,
+      memory?.runningSummary ?? "",
+      prepared.trimmedCurrent,
+    );
+    const speechSegments = splitStorytellerSpeech(parsed.script);
+
+    if (!firstSentenceEmitted && speechSegments[0]) {
+      firstSentenceMs = durationMs;
+      onFirstSentence?.(speechSegments[0]);
+    }
+
+    const promptPreview: StorytellerPromptPreview = {
+      systemPrompt: prepared.systemPrompt,
+      userPrompt: prepared.userPrompt,
+      imageCount: snapshot.pageImages?.length ?? 0,
+      imageBytesApprox: estimateImageBytes(snapshot.pageImages),
+      estimatedInputChars: prepared.systemPrompt.length + prepared.userPrompt.length,
+      durationMs,
+      firstSentenceMs,
+      fromCache: false,
+    };
+
+    return {
+      pageKey: snapshot.pageKey,
+      pageLabel: snapshot.pageLabel,
+      script: parsed.script,
+      speechSegments: speechSegments.length > 0 ? speechSegments : [parsed.script],
+      updatedSummary: parsed.updatedSummary,
+      cliffhangerNote: parsed.cliffhangerNote,
+      sourceExcerpt: prepared.trimmedCurrent.slice(0, 220),
+      promptPreview,
+      fromCache: false,
+    };
+  } catch (err) {
+    if (linked.didTimeout()) {
+      throw new Error(
+        `大模型响应超时（超过 ${Math.round((timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS) / 1000)} 秒），请检查本地模型是否运行正常或更换更轻量的模型。`,
+      );
+    }
+    throw err;
+  } finally {
+    linked.cleanup();
+  }
+}
+
+/**
+ * Non-streaming generation (used for background prefetching or batch calls).
+ */
+export async function generateStorytellerNarration(
+  params: GenerateStorytellerNarrationParams,
+): Promise<StorytellerNarrationResult> {
+  const { aiConfig, snapshot, memory, settings, signal } = params;
+  const startedAt = performance.now();
+  const prepared = buildPreparedRequest(params);
+
+  const llm = await createChatModel(aiConfig, {
+    temperature: settings.persona === "mentor" ? 0.55 : 0.75,
+    maxTokens: 600,
+    streaming: false,
+  });
+
+  const response = await llm.invoke(prepared.messages, signal ? { signal } : undefined);
+  const durationMs = Math.round(performance.now() - startedAt);
+
+  const rawOutput = extractMessageText(response.content);
+  const parsed = parseStorytellerResponse(
+    rawOutput,
+    memory?.runningSummary ?? "",
+    prepared.trimmedCurrent,
+  );
+  const speechSegments = splitStorytellerSpeech(parsed.script);
+
+  const promptPreview: StorytellerPromptPreview = {
+    systemPrompt: prepared.systemPrompt,
+    userPrompt: prepared.userPrompt,
+    imageCount: snapshot.pageImages?.length ?? 0,
+    imageBytesApprox: estimateImageBytes(snapshot.pageImages),
+    estimatedInputChars: prepared.systemPrompt.length + prepared.userPrompt.length,
+    durationMs,
+    fromCache: false,
+  };
+
+  return {
+    pageKey: snapshot.pageKey,
+    pageLabel: snapshot.pageLabel,
+    script: parsed.script,
+    speechSegments: speechSegments.length > 0 ? speechSegments : [parsed.script],
+    updatedSummary: parsed.updatedSummary,
+    cliffhangerNote: parsed.cliffhangerNote,
+    sourceExcerpt: prepared.trimmedCurrent.slice(0, 220),
+    promptPreview,
+    fromCache: false,
+  };
+}

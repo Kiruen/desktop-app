@@ -1,0 +1,759 @@
+import type { FoliateViewerHandle } from "@/components/reader/FoliateViewer";
+import type { StorytellerPhase } from "@/components/reader/StorytellerOverlay";
+import { useSettingsStore } from "@/stores/settings-store";
+import { useTTSStore } from "@/stores/tts-store";
+import { useStorytellerStore } from "@app/core/stores";
+import {
+  type StorytellerCachedPage,
+  type StorytellerNarrationResult,
+  type StorytellerPageSnapshot,
+  type StorytellerPromptPreview,
+  extractNarrationTail,
+  generateStorytellerNarration,
+  generateStorytellerNarrationStream,
+  splitStorytellerSpeech,
+} from "@app/core/storyteller";
+import type { ReadSettings } from "@app/core/types";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+
+interface UseStorytellerOptions {
+  bookId: string;
+  bookTitle: string;
+  foliateRef: React.RefObject<FoliateViewerHandle | null>;
+  viewSettings: ReadSettings;
+  updateReadSettings: (updates: Partial<ReadSettings>) => void;
+  onWillStart?: () => void;
+}
+
+export function useStoryteller({
+  bookId,
+  bookTitle,
+  foliateRef,
+  viewSettings,
+  updateReadSettings,
+  onWillStart,
+}: UseStorytellerOptions) {
+  const { t } = useTranslation();
+
+  const [isOpen, setIsOpen] = useState(false);
+  const [phase, setPhase] = useState<StorytellerPhase>("idle");
+  const [pageLabel, setPageLabel] = useState("");
+  const [currentPageKey, setCurrentPageKey] = useState("");
+  const [speechSegments, setSpeechSegments] = useState<string[]>([]);
+  const [spokenOffset, setSpokenOffset] = useState(0);
+  const [cliffhangerNote, setCliffhangerNote] = useState<string | undefined>(undefined);
+  const [promptPreview, setPromptPreview] = useState<StorytellerPromptPreview | null>(null);
+  const [currentPageImages, setCurrentPageImages] = useState<string[]>([]);
+  const [isCurrentFromCache, setIsCurrentFromCache] = useState(false);
+  const [isPrefetchingNext, setIsPrefetchingNext] = useState(false);
+  const [prefetchedAheadCount, setPrefetchedAheadCount] = useState(0);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const settings = useStorytellerStore((s) => s.settings);
+  const saveBookMemory = useStorytellerStore((s) => s.saveBookMemory);
+  const clearBookMemory = useStorytellerStore((s) => s.clearBookMemory);
+  const getCachedPage = useStorytellerStore((s) => s.getCachedPage);
+  const saveCachedPage = useStorytellerStore((s) => s.saveCachedPage);
+  const clearCachedPage = useStorytellerStore((s) => s.clearCachedPage);
+  const clearAllBookCache = useStorytellerStore((s) => s.clearAllBookCache);
+
+  const ttsPlayState = useTTSStore((s) => s.playState);
+  const ttsCurrentChunkIndex = useTTSStore((s) => s.currentChunkIndex);
+  const ttsLastError = useTTSStore((s) => s.lastError);
+  const ttsPlay = useTTSStore((s) => s.play);
+  const ttsPause = useTTSStore((s) => s.pause);
+  const ttsResume = useTTSStore((s) => s.resume);
+  const ttsStop = useTTSStore((s) => s.stop);
+  const ttsSetOnEnd = useStorytellerTTSOnEnd();
+  const ttsSetCurrentBook = useTTSStore((s) => s.setCurrentBook);
+
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+
+  const sessionGenRef = useRef(0);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const prefetchAbortRef = useRef<AbortController | null>(null);
+  const currentSnapshotRef = useRef<StorytellerPageSnapshot | null>(null);
+  const inFlightPrefetchRef = useRef<Map<string, Promise<StorytellerCachedPage | null>>>(new Map());
+  const pendingRelocateResolverRef = useRef<(() => void) | null>(null);
+  const pendingRelocateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const turnDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previousPaginatedLayoutRef = useRef<ReadSettings["paginatedLayout"] | null>(null);
+  const ownsTTSRef = useRef(false);
+
+  const cancelTimersAndRequests = useCallback(() => {
+    if (turnDelayTimerRef.current) {
+      clearTimeout(turnDelayTimerRef.current);
+      turnDelayTimerRef.current = null;
+    }
+    if (pendingRelocateTimerRef.current) {
+      clearTimeout(pendingRelocateTimerRef.current);
+      pendingRelocateTimerRef.current = null;
+    }
+    if (pendingRelocateResolverRef.current) {
+      pendingRelocateResolverRef.current();
+      pendingRelocateResolverRef.current = null;
+    }
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = null;
+    prefetchAbortRef.current?.abort();
+    prefetchAbortRef.current = null;
+    inFlightPrefetchRef.current.clear();
+    setIsPrefetchingNext(false);
+  }, []);
+
+  const waitForRelocateAndSettle = useCallback(async () => {
+    await new Promise<void>((resolve) => {
+      if (pendingRelocateTimerRef.current) {
+        clearTimeout(pendingRelocateTimerRef.current);
+      }
+      pendingRelocateResolverRef.current = () => {
+        pendingRelocateResolverRef.current = null;
+        if (pendingRelocateTimerRef.current) {
+          clearTimeout(pendingRelocateTimerRef.current);
+          pendingRelocateTimerRef.current = null;
+        }
+        resolve();
+      };
+      pendingRelocateTimerRef.current = setTimeout(() => {
+        pendingRelocateTimerRef.current = null;
+        if (pendingRelocateResolverRef.current) {
+          pendingRelocateResolverRef.current = null;
+          resolve();
+        }
+      }, 1200);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 180));
+  }, []);
+
+  const notifyRelocate = useCallback(() => {
+    if (pendingRelocateResolverRef.current) {
+      pendingRelocateResolverRef.current();
+    }
+  }, []);
+
+  const toCachedPage = useCallback(
+    (result: StorytellerNarrationResult): StorytellerCachedPage => ({
+      pageKey: result.pageKey,
+      pageLabel: result.pageLabel,
+      script: result.script,
+      speechSegments: result.speechSegments,
+      updatedSummary: result.updatedSummary,
+      cliffhangerNote: result.cliffhangerNote,
+      sourceExcerpt: result.sourceExcerpt,
+      promptPreview: result.promptPreview,
+      cachedAt: Date.now(),
+    }),
+    [],
+  );
+
+  const startPrefetchAhead = useCallback(
+    async (
+      currentSnapshot: StorytellerPageSnapshot,
+      seedSummary: string,
+      seedTail: string,
+      gen: number,
+    ) => {
+      const currentSettings = useStorytellerStore.getState().settings;
+      if (!currentSettings.prefetchNextPage || currentSnapshot.isLastPage) {
+        setPrefetchedAheadCount(0);
+        return;
+      }
+
+      prefetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      prefetchAbortRef.current = controller;
+      setIsPrefetchingNext(true);
+
+      const count = Math.max(1, Math.min(5, currentSettings.prefetchCount || 3));
+      let rollingSummary = seedSummary;
+      let rollingTail = seedTail;
+      let readyCount = 0;
+
+      try {
+        for (let offset = 1; offset <= count; offset++) {
+          if (controller.signal.aborted || gen !== sessionGenRef.current || !isOpenRef.current) {
+            break;
+          }
+
+          const aheadSnapshot = await foliateRef.current?.getStorytellerPageSnapshot({
+            lookaheadPages: currentSettings.spoilerHorizonPages,
+            spreadOffset: offset,
+            pageInputMode: currentSettings.pageInputMode,
+            imageQuality: currentSettings.imageQuality,
+          });
+
+          if (!aheadSnapshot || controller.signal.aborted || gen !== sessionGenRef.current) {
+            break;
+          }
+
+          const existing = useStorytellerStore
+            .getState()
+            .getCachedPage(bookId, aheadSnapshot.pageKey);
+          if (existing) {
+            readyCount += 1;
+            setPrefetchedAheadCount(readyCount);
+            rollingSummary = existing.updatedSummary;
+            rollingTail = extractNarrationTail(existing.script);
+            if (aheadSnapshot.isLastPage) break;
+            continue;
+          }
+
+          const currentMemory = useStorytellerStore.getState().getBookMemory(bookId);
+          const anticipatedMemory = {
+            bookId,
+            runningSummary: rollingSummary,
+            recentNarrationTail: rollingTail,
+            lastPageKey: aheadSnapshot.pageKey,
+            pagesReadCount: (currentMemory?.pagesReadCount ?? 0) + offset,
+            updatedAt: Date.now(),
+          };
+
+          const aiConfig = useSettingsStore.getState().aiConfig;
+          const promise = generateStorytellerNarration({
+            aiConfig,
+            bookTitle,
+            snapshot: aheadSnapshot,
+            memory: anticipatedMemory,
+            settings: currentSettings,
+            signal: controller.signal,
+          })
+            .then((res) => {
+              const cached = toCachedPage(res);
+              if (!controller.signal.aborted && gen === sessionGenRef.current) {
+                saveCachedPage(bookId, cached);
+              }
+              return cached;
+            })
+            .catch(() => null);
+
+          inFlightPrefetchRef.current.set(aheadSnapshot.pageKey, promise);
+          const generated = await promise;
+          inFlightPrefetchRef.current.delete(aheadSnapshot.pageKey);
+
+          if (!generated || controller.signal.aborted || gen !== sessionGenRef.current) {
+            break;
+          }
+
+          readyCount += 1;
+          setPrefetchedAheadCount(readyCount);
+          rollingSummary = generated.updatedSummary;
+          rollingTail = extractNarrationTail(generated.script);
+          if (aheadSnapshot.isLastPage) break;
+        }
+      } finally {
+        if (prefetchAbortRef.current === controller) {
+          prefetchAbortRef.current = null;
+        }
+        if (gen === sessionGenRef.current) {
+          setIsPrefetchingNext(false);
+        }
+      }
+    },
+    [bookId, bookTitle, foliateRef, saveCachedPage, toCachedPage],
+  );
+
+  const handleAudioEndRef = useRef<() => void>(() => {});
+
+  const advanceToNextPage = useCallback(
+    (gen: number, prevSnapshot: StorytellerPageSnapshot | null) => {
+      if (!isOpenRef.current || gen !== sessionGenRef.current) return;
+
+      if (prevSnapshot?.isLastPage) {
+        ownsTTSRef.current = false;
+        ttsSetOnEnd(null);
+        setPhase("completed");
+        toast.success(t("storyteller.completed"));
+        return;
+      }
+
+      const delayMs = useStorytellerStore.getState().settings.pageTurnDelayMs;
+      setPhase("turning");
+
+      turnDelayTimerRef.current = setTimeout(() => {
+        turnDelayTimerRef.current = null;
+        if (gen !== sessionGenRef.current || !isOpenRef.current) return;
+
+        void (async () => {
+          const viewer = foliateRef.current;
+          if (!viewer) return;
+          viewer.goNext();
+          await waitForRelocateAndSettle();
+          if (gen !== sessionGenRef.current || !isOpenRef.current) return;
+
+          const curSettings = useStorytellerStore.getState().settings;
+          const nextSnapshot = await viewer.getStorytellerPageSnapshot({
+            lookaheadPages: curSettings.spoilerHorizonPages,
+            pageInputMode: curSettings.pageInputMode,
+            imageQuality: curSettings.imageQuality,
+          });
+          if (gen !== sessionGenRef.current || !isOpenRef.current) return;
+
+          if (!nextSnapshot || nextSnapshot.pageKey === prevSnapshot?.pageKey) {
+            ownsTTSRef.current = false;
+            ttsSetOnEnd(null);
+            setPhase("completed");
+            toast.success(t("storyteller.completed"));
+            return;
+          }
+
+          await narrateSnapshotRef.current(nextSnapshot, gen);
+        })();
+      }, delayMs);
+    },
+    [foliateRef, t, ttsSetOnEnd, waitForRelocateAndSettle],
+  );
+
+  const narrateSnapshot = useCallback(
+    async (
+      snapshot: StorytellerPageSnapshot,
+      gen: number,
+      options?: { forceRegenerate?: boolean },
+    ) => {
+      if (gen !== sessionGenRef.current || !isOpenRef.current) return;
+
+      currentSnapshotRef.current = snapshot;
+      setCurrentPageKey(snapshot.pageKey);
+      setPageLabel(snapshot.pageLabel);
+      setCurrentPageImages(snapshot.pageImages ?? []);
+      setErrorMessage(null);
+      setSpokenOffset(0);
+
+      // 1. Check persistent cache first (unless explicitly cleared/forced)
+      let cached: StorytellerCachedPage | null = null;
+      if (!options?.forceRegenerate) {
+        cached = getCachedPage(bookId, snapshot.pageKey);
+        if (!cached) {
+          const inFlight = inFlightPrefetchRef.current.get(snapshot.pageKey);
+          if (inFlight) {
+            setPhase("preparing");
+            cached = await inFlight;
+          }
+        }
+      }
+
+      if (gen !== sessionGenRef.current || !isOpenRef.current) return;
+
+      if (cached) {
+        setIsCurrentFromCache(true);
+        setSpeechSegments(cached.speechSegments);
+        setCliffhangerNote(cached.cliffhangerNote);
+        setPromptPreview(
+          cached.promptPreview ? { ...cached.promptPreview, fromCache: true } : null,
+        );
+        setPhase("playing");
+
+        saveBookMemory(bookId, {
+          runningSummary: cached.updatedSummary,
+          recentNarrationTail: extractNarrationTail(cached.script),
+          lastPageKey: snapshot.pageKey,
+          incrementPages: !options?.forceRegenerate,
+        });
+
+        ownsTTSRef.current = true;
+        ttsSetCurrentBook(bookTitle, snapshot.chapterTitle || snapshot.pageLabel, bookId);
+        handleAudioEndRef.current = () => advanceToNextPage(gen, snapshot);
+        ttsSetOnEnd(() => handleAudioEndRef.current());
+        ttsPlay(cached.speechSegments);
+
+        void startPrefetchAhead(
+          snapshot,
+          cached.updatedSummary,
+          extractNarrationTail(cached.script),
+          gen,
+        );
+        return;
+      }
+
+      // 2. Cache miss -> stream LLM and start speaking immediately on first sentence!
+      setIsCurrentFromCache(false);
+      setPhase("preparing");
+      setSpeechSegments([]);
+      setCliffhangerNote(undefined);
+      setPromptPreview(null);
+
+      activeAbortRef.current?.abort();
+      const controller = new AbortController();
+      activeAbortRef.current = controller;
+
+      const aiConfig = useSettingsStore.getState().aiConfig;
+      const currentSettings = useStorytellerStore.getState().settings;
+      const memory = useStorytellerStore.getState().getBookMemory(bookId);
+
+      let earlyPlaybackStarted = false;
+      let firstSentenceDone = false;
+      let streamCompleted = false;
+      let finalResult: StorytellerNarrationResult | null = null;
+      const streamState: { pendingResolve: (() => void) | null } = { pendingResolve: null };
+
+      const playRemainingOrAdvance = (result: StorytellerNarrationResult) => {
+        const remaining = result.speechSegments.slice(1);
+        if (remaining.length > 0) {
+          setPhase("playing");
+          setSpokenOffset(1);
+          handleAudioEndRef.current = () => advanceToNextPage(gen, snapshot);
+          ttsSetOnEnd(() => handleAudioEndRef.current());
+          ttsPlay(remaining);
+        } else {
+          advanceToNextPage(gen, snapshot);
+        }
+      };
+
+      try {
+        const streamPromise = generateStorytellerNarrationStream({
+          aiConfig,
+          bookTitle,
+          snapshot,
+          memory,
+          settings: currentSettings,
+          signal: controller.signal,
+          onScriptStream: (partial) => {
+            if (gen !== sessionGenRef.current || !isOpenRef.current) return;
+            const liveSegs = splitStorytellerSpeech(partial);
+            if (liveSegs.length > 0) {
+              setSpeechSegments(liveSegs);
+            }
+          },
+          onFirstSentence: (firstSentence) => {
+            if (gen !== sessionGenRef.current || !isOpenRef.current || earlyPlaybackStarted) return;
+            earlyPlaybackStarted = true;
+            setPhase("playing");
+            ownsTTSRef.current = true;
+            ttsSetCurrentBook(bookTitle, snapshot.chapterTitle || snapshot.pageLabel, bookId);
+
+            handleAudioEndRef.current = () => {
+              firstSentenceDone = true;
+              if (streamCompleted && finalResult) {
+                playRemainingOrAdvance(finalResult);
+              } else {
+                // First sentence finished slightly before stream completed — wait seamlessly
+                setPhase("preparing");
+                streamState.pendingResolve = () => {
+                  if (gen !== sessionGenRef.current || !isOpenRef.current || !finalResult) return;
+                  playRemainingOrAdvance(finalResult);
+                };
+              }
+            };
+
+            ttsSetOnEnd(() => handleAudioEndRef.current());
+            ttsPlay([firstSentence]);
+          },
+        });
+
+        finalResult = await streamPromise;
+        streamCompleted = true;
+
+        if (gen !== sessionGenRef.current || !isOpenRef.current) return;
+
+        const savedPage = toCachedPage(finalResult);
+        saveCachedPage(bookId, savedPage);
+        saveBookMemory(bookId, {
+          runningSummary: finalResult.updatedSummary,
+          recentNarrationTail: extractNarrationTail(finalResult.script),
+          lastPageKey: snapshot.pageKey,
+          incrementPages: !options?.forceRegenerate,
+        });
+
+        setSpeechSegments(finalResult.speechSegments);
+        setCliffhangerNote(finalResult.cliffhangerNote);
+        setPromptPreview(finalResult.promptPreview ?? null);
+
+        if (streamState.pendingResolve) {
+          const cb = streamState.pendingResolve;
+          streamState.pendingResolve = null;
+          cb();
+        } else if (!earlyPlaybackStarted) {
+          setPhase("playing");
+          setSpokenOffset(0);
+          ownsTTSRef.current = true;
+          ttsSetCurrentBook(bookTitle, snapshot.chapterTitle || snapshot.pageLabel, bookId);
+          handleAudioEndRef.current = () => advanceToNextPage(gen, snapshot);
+          ttsSetOnEnd(() => handleAudioEndRef.current());
+          ttsPlay(finalResult.speechSegments);
+        } else if (firstSentenceDone) {
+          playRemainingOrAdvance(finalResult);
+        }
+
+        void startPrefetchAhead(
+          snapshot,
+          finalResult.updatedSummary,
+          extractNarrationTail(finalResult.script),
+          gen,
+        );
+      } catch (err) {
+        if (controller.signal.aborted || gen !== sessionGenRef.current || !isOpenRef.current) {
+          return;
+        }
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const friendlyMsg = /Settings\s*→\s*AI|API key|endpoint|model/i.test(rawMsg)
+          ? t("storyteller.needAiConfig")
+          : rawMsg;
+        setErrorMessage(friendlyMsg);
+        setPhase("idle");
+        toast.error(friendlyMsg);
+      } finally {
+        if (activeAbortRef.current === controller) {
+          activeAbortRef.current = null;
+        }
+      }
+    },
+    [
+      advanceToNextPage,
+      bookId,
+      bookTitle,
+      getCachedPage,
+      saveBookMemory,
+      saveCachedPage,
+      startPrefetchAhead,
+      t,
+      toCachedPage,
+      ttsPlay,
+      ttsSetCurrentBook,
+      ttsSetOnEnd,
+    ],
+  );
+
+  const narrateSnapshotRef = useRef(narrateSnapshot);
+  narrateSnapshotRef.current = narrateSnapshot;
+
+  const startCurrentVisiblePage = useCallback(
+    async (options?: { forceRegenerate?: boolean }) => {
+      const viewer = foliateRef.current;
+      if (!viewer) return;
+      const gen = ++sessionGenRef.current;
+      cancelTimersAndRequests();
+      const curSettings = useStorytellerStore.getState().settings;
+      const snapshot = await viewer.getStorytellerPageSnapshot({
+        lookaheadPages: curSettings.spoilerHorizonPages,
+        pageInputMode: curSettings.pageInputMode,
+        imageQuality: curSettings.imageQuality,
+      });
+      if (!snapshot || gen !== sessionGenRef.current || !isOpenRef.current) return;
+      await narrateSnapshot(snapshot, gen, options);
+    },
+    [cancelTimersAndRequests, foliateRef, narrateSnapshot],
+  );
+
+  // Sync big-book double-page spread setting while Storyteller is open
+  useEffect(() => {
+    if (!isOpen) return;
+    if (viewSettings.viewMode === "scroll") return;
+
+    if (settings.preferDoublePageSpread) {
+      if ((viewSettings.paginatedLayout ?? "double") !== "double") {
+        if (previousPaginatedLayoutRef.current === null) {
+          previousPaginatedLayoutRef.current = viewSettings.paginatedLayout ?? "double";
+        }
+        updateReadSettings({ paginatedLayout: "double" });
+      }
+    } else if (previousPaginatedLayoutRef.current !== null) {
+      const prev = previousPaginatedLayoutRef.current;
+      previousPaginatedLayoutRef.current = null;
+      updateReadSettings({ paginatedLayout: prev });
+    }
+  }, [
+    isOpen,
+    settings.preferDoublePageSpread,
+    updateReadSettings,
+    viewSettings.paginatedLayout,
+    viewSettings.viewMode,
+  ]);
+
+  const closeStoryteller = useCallback(() => {
+    sessionGenRef.current += 1;
+    cancelTimersAndRequests();
+    if (ownsTTSRef.current) {
+      ownsTTSRef.current = false;
+      ttsSetOnEnd(null);
+      ttsStop();
+    }
+    if (previousPaginatedLayoutRef.current !== null) {
+      const prev = previousPaginatedLayoutRef.current;
+      previousPaginatedLayoutRef.current = null;
+      updateReadSettings({ paginatedLayout: prev });
+    }
+    setIsOpen(false);
+    setPhase("idle");
+    setErrorMessage(null);
+  }, [cancelTimersAndRequests, ttsSetOnEnd, ttsStop, updateReadSettings]);
+
+  const openStoryteller = useCallback(async () => {
+    onWillStart?.();
+    setIsOpen(true);
+    isOpenRef.current = true;
+    setErrorMessage(null);
+
+    const needsSpreadSwitch =
+      useStorytellerStore.getState().settings.preferDoublePageSpread &&
+      viewSettings.viewMode !== "scroll" &&
+      (viewSettings.paginatedLayout ?? "double") !== "double";
+    if (needsSpreadSwitch) {
+      if (previousPaginatedLayoutRef.current === null) {
+        previousPaginatedLayoutRef.current = viewSettings.paginatedLayout ?? "double";
+      }
+      updateReadSettings({ paginatedLayout: "double" });
+      await new Promise((resolve) => setTimeout(resolve, 260));
+    }
+
+    await startCurrentVisiblePage();
+  }, [
+    onWillStart,
+    startCurrentVisiblePage,
+    updateReadSettings,
+    viewSettings.paginatedLayout,
+    viewSettings.viewMode,
+  ]);
+
+  const toggleStoryteller = useCallback(async () => {
+    if (isOpenRef.current) {
+      closeStoryteller();
+      return;
+    }
+    await openStoryteller();
+  }, [closeStoryteller, openStoryteller]);
+
+  const handlePlayPause = useCallback(async () => {
+    if (phaseRef.current === "playing") {
+      if (turnDelayTimerRef.current) {
+        clearTimeout(turnDelayTimerRef.current);
+        turnDelayTimerRef.current = null;
+      }
+      ttsPause();
+      setPhase("paused");
+      return;
+    }
+    if (phaseRef.current === "turning" || phaseRef.current === "preparing") {
+      sessionGenRef.current += 1;
+      cancelTimersAndRequests();
+      ttsPause();
+      setPhase("paused");
+      return;
+    }
+    if (phaseRef.current === "paused" && ttsPlayState === "paused") {
+      ttsResume();
+      setPhase("playing");
+      return;
+    }
+    await startCurrentVisiblePage();
+  }, [cancelTimersAndRequests, startCurrentVisiblePage, ttsPause, ttsPlayState, ttsResume]);
+
+  const handleTurnManualPage = useCallback(
+    async (direction: "prev" | "next") => {
+      const viewer = foliateRef.current;
+      if (!viewer) return;
+      const gen = ++sessionGenRef.current;
+      cancelTimersAndRequests();
+      if (ownsTTSRef.current) {
+        ttsSetOnEnd(null);
+        ttsStop();
+      }
+      if (direction === "prev") viewer.goPrev();
+      else viewer.goNext();
+
+      await waitForRelocateAndSettle();
+      if (gen !== sessionGenRef.current || !isOpenRef.current) return;
+
+      const curSettings = useStorytellerStore.getState().settings;
+      const snapshot = await viewer.getStorytellerPageSnapshot({
+        lookaheadPages: curSettings.spoilerHorizonPages,
+        pageInputMode: curSettings.pageInputMode,
+        imageQuality: curSettings.imageQuality,
+      });
+      if (!snapshot || gen !== sessionGenRef.current || !isOpenRef.current) return;
+      await narrateSnapshot(snapshot, gen);
+    },
+    [
+      cancelTimersAndRequests,
+      foliateRef,
+      narrateSnapshot,
+      ttsSetOnEnd,
+      ttsStop,
+      waitForRelocateAndSettle,
+    ],
+  );
+
+  const handleReplayPage = useCallback(async () => {
+    await startCurrentVisiblePage();
+  }, [startCurrentVisiblePage]);
+
+  const handleClearCurrentPageCache = useCallback(() => {
+    const key = currentSnapshotRef.current?.pageKey || currentPageKey;
+    if (!key) return;
+    clearCachedPage(bookId, key);
+    setIsCurrentFromCache(false);
+    toast.success(t("storyteller.pageCacheCleared"));
+    void startCurrentVisiblePage({ forceRegenerate: true });
+  }, [bookId, clearCachedPage, currentPageKey, startCurrentVisiblePage, t]);
+
+  const handleClearAllBookCache = useCallback(() => {
+    clearAllBookCache(bookId);
+    setIsCurrentFromCache(false);
+    setPrefetchedAheadCount(0);
+    toast.success(t("storyteller.allCacheCleared"));
+  }, [bookId, clearAllBookCache, t]);
+
+  const handleClearMemory = useCallback(() => {
+    clearBookMemory(bookId);
+    toast.success(t("storyteller.memoryResetDone"));
+  }, [bookId, clearBookMemory, t]);
+
+  useEffect(() => {
+    if (!isOpen || !ttsLastError || !ownsTTSRef.current) return;
+    const state = useTTSStore.getState();
+    if (state.config.engine === "system" && /Edge TTS/i.test(ttsLastError)) {
+      toast.warning(t("storyteller.ttsFallbackWarning"));
+    } else if (state.playState === "stopped" && phaseRef.current === "playing") {
+      setErrorMessage(ttsLastError);
+      setPhase("paused");
+      toast.error(ttsLastError);
+    }
+  }, [isOpen, t, ttsLastError]);
+
+  useEffect(() => {
+    return () => {
+      sessionGenRef.current += 1;
+      cancelTimersAndRequests();
+      if (ownsTTSRef.current) {
+        ownsTTSRef.current = false;
+        useTTSStore.getState().setOnEnd(null);
+        useTTSStore.getState().stop();
+      }
+    };
+  }, [cancelTimersAndRequests]);
+
+  return {
+    isOpen,
+    phase,
+    pageLabel,
+    currentPageKey,
+    speechSegments,
+    currentChunkIndex: spokenOffset + ttsCurrentChunkIndex,
+    cliffhangerNote,
+    promptPreview,
+    currentPageImages,
+    isCurrentFromCache,
+    isPrefetchingNext,
+    prefetchedAheadCount,
+    errorMessage,
+    ttsPlayState,
+    openStoryteller,
+    closeStoryteller,
+    toggleStoryteller,
+    handlePlayPause,
+    handlePrevPage: () => handleTurnManualPage("prev"),
+    handleNextPage: () => handleTurnManualPage("next"),
+    handleReplayPage,
+    handleClearCurrentPageCache,
+    handleClearAllBookCache,
+    handleClearMemory,
+    notifyRelocate,
+  };
+}
+
+function useStorytellerTTSOnEnd() {
+  return useTTSStore((s) => s.setOnEnd);
+}

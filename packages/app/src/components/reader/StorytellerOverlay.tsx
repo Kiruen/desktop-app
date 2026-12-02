@@ -1,0 +1,1015 @@
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  DEFAULT_SYSTEM_VOICE_VALUE,
+  findSystemVoiceLabel,
+  getSystemVoiceOptions,
+  groupSystemVoiceOptions,
+  resolveSystemVoiceValue,
+} from "@/lib/tts/system-voices";
+import {
+  DASHSCOPE_VOICES,
+  EDGE_TTS_VOICES,
+  type TTSEngine,
+  getSystemVoices,
+} from "@/lib/tts/tts-service";
+import { useTTSStore } from "@/stores/tts-store";
+import { useStorytellerStore } from "@app/core/stores";
+import type {
+  StorytellerBookMemory,
+  StorytellerCondensation,
+  StorytellerForeshadowingMode,
+  StorytellerImageQuality,
+  StorytellerNarrationLanguage,
+  StorytellerPageInputMode,
+  StorytellerPersona,
+  StorytellerPromptPreview,
+  StorytellerSettings,
+} from "@app/core/storyteller";
+import {
+  type TTSPlayState,
+  getLocaleDisplayLabel,
+  getTTSVoiceLabel,
+  groupEdgeTTSVoices,
+} from "@app/core/tts";
+import { cn } from "@app/core/utils";
+import {
+  BookOpenText,
+  Brain,
+  ChevronDown,
+  ChevronUp,
+  Eraser,
+  FileText,
+  Loader2,
+  Minus,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Volume2,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+
+export type StorytellerPhase =
+  | "idle"
+  | "preparing"
+  | "playing"
+  | "paused"
+  | "turning"
+  | "completed";
+
+export interface StorytellerOverlayProps {
+  visible: boolean;
+  bookId: string;
+  phase: StorytellerPhase;
+  pageLabel: string;
+  speechSegments: string[];
+  currentChunkIndex: number;
+  cliffhangerNote?: string;
+  promptPreview: StorytellerPromptPreview | null;
+  currentPageImages: string[];
+  isCurrentFromCache: boolean;
+  isPrefetchingNext: boolean;
+  prefetchedAheadCount: number;
+  errorMessage?: string | null;
+  ttsPlayState: TTSPlayState;
+  onPlayPause: () => void | Promise<void>;
+  onPrevPage: () => void | Promise<void>;
+  onNextPage: () => void | Promise<void>;
+  onReplayPage: () => void | Promise<void>;
+  onClearPageCache: () => void;
+  onClearAllCache: () => void;
+  onClearMemory: () => void;
+  onClose: () => void;
+}
+
+export function StorytellerOverlay({
+  visible,
+  bookId,
+  phase,
+  pageLabel,
+  speechSegments,
+  currentChunkIndex,
+  cliffhangerNote,
+  promptPreview,
+  currentPageImages,
+  isCurrentFromCache,
+  isPrefetchingNext,
+  prefetchedAheadCount,
+  errorMessage,
+  ttsPlayState,
+  onPlayPause,
+  onPrevPage,
+  onNextPage,
+  onReplayPage,
+  onClearPageCache,
+  onClearAllCache,
+  onClearMemory,
+  onClose,
+}: StorytellerOverlayProps) {
+  const { t, i18n } = useTranslation();
+  const settings = useStorytellerStore((s) => s.settings);
+  const updateSettings = useStorytellerStore((s) => s.updateSettings);
+  const memory: StorytellerBookMemory | null = useStorytellerStore(
+    (s) => s.memoriesByBook[bookId] ?? null,
+  );
+  const cachedPageCount = useStorytellerStore(
+    (s) => Object.keys(s.cachedPagesByBook[bookId] ?? {}).length,
+  );
+
+  const ttsConfig = useTTSStore((s) => s.config);
+  const updateTTSConfig = useTTSStore((s) => s.updateConfig);
+
+  const [subtitlesExpanded, setSubtitlesExpanded] = useState(false);
+  const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const activeSentenceRef = useRef<HTMLSpanElement | null>(null);
+
+  useEffect(() => {
+    const loadVoices = () => setSystemVoices(getSystemVoices());
+    loadVoices();
+    window.speechSynthesis?.addEventListener?.("voiceschanged", loadVoices);
+    return () => window.speechSynthesis?.removeEventListener?.("voiceschanged", loadVoices);
+  }, []);
+
+  useEffect(() => {
+    void currentChunkIndex;
+    void speechSegments;
+    if (activeSentenceRef.current) {
+      activeSentenceRef.current.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [currentChunkIndex, speechSegments]);
+
+  const displayLocale = i18n.resolvedLanguage || i18n.language;
+  const edgeVoiceGroups = useMemo(() => groupEdgeTTSVoices(EDGE_TTS_VOICES), []);
+  const systemVoiceOptions = useMemo(() => getSystemVoiceOptions(systemVoices), [systemVoices]);
+  const systemVoiceGroups = useMemo(
+    () => groupSystemVoiceOptions(systemVoiceOptions),
+    [systemVoiceOptions],
+  );
+  const selectedSystemVoiceValue = useMemo(
+    () => resolveSystemVoiceValue(ttsConfig.voiceName, systemVoiceOptions),
+    [ttsConfig.voiceName, systemVoiceOptions],
+  );
+  const voiceLabel = getTTSVoiceLabel(ttsConfig);
+
+  if (!visible) return null;
+
+  const isBusy = phase === "preparing" || phase === "turning" || ttsPlayState === "loading";
+  const isPlaying = phase === "playing" && ttsPlayState === "playing";
+  const safeChunkIndex =
+    speechSegments.length > 0
+      ? Math.max(0, Math.min(currentChunkIndex, speechSegments.length - 1))
+      : 0;
+
+  const personaLabel =
+    settings.persona === "bedtime"
+      ? t("storyteller.personaBedtime")
+      : settings.persona === "storyteller"
+        ? t("storyteller.personaStoryteller")
+        : settings.persona === "mentor"
+          ? t("storyteller.personaMentor")
+          : t("storyteller.personaCustom");
+
+  const statusText =
+    phase === "preparing"
+      ? t("storyteller.preparing")
+      : phase === "turning"
+        ? t("storyteller.playing")
+        : phase === "playing"
+          ? t("storyteller.playing")
+          : phase === "paused"
+            ? t("storyteller.paused")
+            : phase === "completed"
+              ? t("storyteller.completed")
+              : t("storyteller.idle");
+
+  const adjustRate = (delta: number) => {
+    const nextRate = Math.max(0.5, Math.min(2.0, Math.round((ttsConfig.rate + delta) * 10) / 10));
+    updateTTSConfig({ rate: nextRate });
+  };
+
+  return (
+    <TooltipProvider delayDuration={250}>
+      <div className="pointer-events-none absolute inset-x-0 bottom-3 z-[55] flex flex-col items-center gap-2 px-4">
+        {/* Live Storyteller Subtitle / Teleprompter Card */}
+        {settings.showSubtitles && (
+          <div className="pointer-events-auto w-full max-w-3xl rounded-2xl border border-border/60 bg-background/92 px-4 py-2.5 shadow-lg backdrop-blur-md transition-all">
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 font-medium text-amber-600 dark:text-amber-400">
+                  <Sparkles className="h-3 w-3" />
+                  {personaLabel}
+                </span>
+                {pageLabel && (
+                  <span className="rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground tabular-nums">
+                    {pageLabel}
+                  </span>
+                )}
+                {isCurrentFromCache && (
+                  <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                    {t("storyteller.fromCache")}
+                  </span>
+                )}
+                <span className="truncate text-muted-foreground">{statusText}</span>
+                {cliffhangerNote && (
+                  <span
+                    className="hidden items-center gap-1 truncate rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary sm:inline-flex"
+                    title={cliffhangerNote}
+                  >
+                    {t("storyteller.foreshadowBadge")}: {cliffhangerNote}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {isPrefetchingNext && (
+                  <span className="text-[10px] text-muted-foreground/70">
+                    {t("storyteller.prefetching")}
+                  </span>
+                )}
+                {!isPrefetchingNext && prefetchedAheadCount > 0 && (
+                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                    {t("storyteller.nextPrefetched", { count: prefetchedAheadCount })}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSubtitlesExpanded((prev) => !prev)}
+                  className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                  aria-label="Toggle subtitle height"
+                >
+                  {subtitlesExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {errorMessage ? (
+              <p className="text-xs leading-relaxed text-destructive">{errorMessage}</p>
+            ) : speechSegments.length > 0 ? (
+              <div
+                className={cn(
+                  "overflow-y-auto pr-1 text-[13px] leading-relaxed transition-all",
+                  subtitlesExpanded ? "max-h-36" : "max-h-16",
+                )}
+              >
+                {speechSegments.map((sentence, idx) => {
+                  const isActive = idx === safeChunkIndex && (isPlaying || phase === "paused");
+                  const isPast = idx < safeChunkIndex && (isPlaying || phase === "paused");
+                  return (
+                    <span
+                      key={`${idx}-${sentence.slice(0, 16)}`}
+                      ref={isActive ? activeSentenceRef : undefined}
+                      className={cn(
+                        "mr-1 inline transition-colors duration-200",
+                        isActive
+                          ? "rounded bg-amber-500/15 px-1 py-0.5 font-medium text-foreground"
+                          : isPast
+                            ? "text-muted-foreground/65"
+                            : "text-foreground/85",
+                      )}
+                    >
+                      {sentence}
+                    </span>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs italic text-muted-foreground/80">
+                {phase === "preparing" ? t("storyteller.preparing") : t("storyteller.waitingText")}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Main Floating Control Dock */}
+        <div className="pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-2 rounded-full border border-border/70 bg-background/95 px-3 py-1.5 shadow-xl backdrop-blur-md">
+          {/* Left: Storyteller badge + Memory & Cache popover + Prompt Inspector */}
+          <div className="flex items-center gap-0.5">
+            <div className="hidden items-center gap-1.5 pl-1 pr-1 sm:flex">
+              <BookOpenText className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+              <span className="text-xs font-semibold text-foreground">
+                {t("storyteller.title")}
+              </span>
+            </div>
+
+            {/* Memory & Cache Popover */}
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 gap-1 rounded-full px-2 text-xs text-muted-foreground hover:text-foreground"
+                  title={t("storyteller.memoryTitle")}
+                >
+                  <Brain className="h-3.5 w-3.5" />
+                  <span className="tabular-nums">{memory?.pagesReadCount ?? 0}</span>
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="start" side="top" className="z-[80] w-80 p-3.5">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h4 className="text-xs font-semibold text-foreground">
+                        {t("storyteller.memoryTitle")}
+                      </h4>
+                      <p className="text-[11px] text-muted-foreground">
+                        {t("storyteller.memoryPagesCount", {
+                          count: memory?.pagesReadCount ?? 0,
+                        })}{" "}
+                        · {cachedPageCount}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {cachedPageCount > 0 && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                          onClick={onClearAllCache}
+                        >
+                          <Eraser className="h-3 w-3" />
+                          {t("storyteller.clearAllCache")}
+                        </Button>
+                      )}
+                      {memory?.runningSummary && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 gap-1 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          onClick={onClearMemory}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          {t("storyteller.memoryReset")}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="max-h-40 overflow-y-auto rounded-lg border border-border/50 bg-muted/40 p-2.5 text-xs leading-relaxed text-muted-foreground">
+                    {memory?.runningSummary?.trim() || t("storyteller.memoryEmpty")}
+                  </div>
+                </div>
+              </PopoverContent>
+            </Popover>
+
+            {/* Prompt Transparency Popover */}
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 rounded-full text-muted-foreground hover:text-foreground"
+                  title={t("storyteller.promptInspect")}
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="start"
+                side="top"
+                className="z-[80] max-h-[70vh] w-[420px] overflow-y-auto p-3.5"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between border-b border-border/50 pb-2">
+                    <h4 className="text-xs font-semibold text-foreground">
+                      {t("storyteller.promptTitle")}
+                    </h4>
+                    {promptPreview && (
+                      <span className="text-[10px] text-muted-foreground tabular-nums">
+                        {promptPreview.fromCache
+                          ? t("storyteller.promptStatsCached", {
+                              chars: promptPreview.estimatedInputChars,
+                              totalMs: promptPreview.durationMs,
+                            })
+                          : t("storyteller.promptStats", {
+                              chars: promptPreview.estimatedInputChars,
+                              firstMs: promptPreview.firstSentenceMs ?? promptPreview.durationMs,
+                              totalMs: promptPreview.durationMs,
+                            })}
+                      </span>
+                    )}
+                  </div>
+
+                  {!promptPreview ? (
+                    <p className="text-xs text-muted-foreground">{t("storyteller.promptEmpty")}</p>
+                  ) : (
+                    <>
+                      {promptPreview.imageCount > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-medium text-foreground">
+                            {t("storyteller.promptImages", {
+                              count: promptPreview.imageCount,
+                              kb: Math.max(1, Math.round(promptPreview.imageBytesApprox / 1024)),
+                            })}
+                          </div>
+                          {currentPageImages.length > 0 && (
+                            <div className="flex gap-2 overflow-x-auto pb-1">
+                              {currentPageImages.map((src, idx) => (
+                                <img
+                                  key={`${src.length}-${src.slice(-24)}`}
+                                  src={src}
+                                  alt={`Page ${idx + 1}`}
+                                  className="h-24 w-auto rounded border border-border/60 object-contain"
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-medium text-muted-foreground">
+                          {t("storyteller.promptSystem")}
+                        </div>
+                        <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border/50 bg-muted/40 p-2 text-[11px] leading-relaxed text-foreground/90">
+                          {promptPreview.systemPrompt}
+                        </pre>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-medium text-muted-foreground">
+                          {t("storyteller.promptUser")}
+                        </div>
+                        <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border/50 bg-muted/40 p-2 text-[11px] leading-relaxed text-foreground/90">
+                          {promptPreview.userPrompt}
+                        </pre>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </PopoverContent>
+            </Popover>
+          </div>
+
+          {/* Center: Transport Controls */}
+          <div className="flex items-center gap-1">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8 rounded-full"
+                  onClick={() => void onPrevPage()}
+                >
+                  <SkipBack className="h-3.5 w-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t("storyteller.prevPage")}</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8 rounded-full"
+                  onClick={() => void onReplayPage()}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t("storyteller.replayPage")}</TooltipContent>
+            </Tooltip>
+
+            <Button
+              size="icon"
+              className="mx-0.5 h-9 w-9 rounded-full bg-amber-600 text-white shadow-sm hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-600"
+              onClick={() => void onPlayPause()}
+            >
+              {isBusy ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : isPlaying ? (
+                <Pause className="h-4 w-4" />
+              ) : (
+                <Play className="ml-0.5 h-4 w-4" />
+              )}
+            </Button>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8 rounded-full"
+                  onClick={() => void onNextPage()}
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t("storyteller.nextPage")}</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8 rounded-full text-muted-foreground hover:text-amber-600"
+                  onClick={onClearPageCache}
+                >
+                  <Eraser className="h-3.5 w-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t("storyteller.clearPageCache")}</TooltipContent>
+            </Tooltip>
+          </div>
+
+          {/* Right: Rate + Voice + Storyteller Settings + Close */}
+          <div className="flex items-center gap-0.5">
+            <div className="hidden items-center gap-0.5 md:flex">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 rounded-full"
+                onClick={() => adjustRate(-0.1)}
+              >
+                <Minus className="h-3 w-3" />
+              </Button>
+              <span className="w-8 text-center text-[11px] tabular-nums text-muted-foreground">
+                {ttsConfig.rate.toFixed(1)}x
+              </span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 rounded-full"
+                onClick={() => adjustRate(0.1)}
+              >
+                <Plus className="h-3 w-3" />
+              </Button>
+            </div>
+
+            {/* Voice Picker Popover */}
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 max-w-[100px] gap-1 rounded-full px-2 text-xs text-muted-foreground hover:text-foreground"
+                  title={t("storyteller.voiceSettings")}
+                >
+                  <Volume2 className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden truncate sm:inline">{voiceLabel}</span>
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                side="top"
+                className="z-[80] max-h-96 w-72 overflow-y-auto p-2"
+              >
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  {t("tts.selectEngine")}
+                </div>
+                <div className="mb-2 flex flex-wrap gap-1 px-1">
+                  {(
+                    ["system", "dashscope", "xiaomi", "openai-compatible", "edge"] as TTSEngine[]
+                  ).map((eng) => (
+                    <Button
+                      key={eng}
+                      variant={ttsConfig.engine === eng ? "default" : "secondary"}
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => updateTTSConfig({ engine: eng })}
+                    >
+                      {eng === "edge"
+                        ? "Edge"
+                        : eng === "dashscope"
+                          ? "DashScope"
+                          : eng === "xiaomi"
+                            ? "Xiaomi"
+                            : eng === "openai-compatible"
+                              ? "OpenAI"
+                              : t("tts.system")}
+                    </Button>
+                  ))}
+                </div>
+
+                {ttsConfig.engine === "edge" &&
+                  edgeVoiceGroups.map(([lang, voices]) => (
+                    <div key={lang}>
+                      <div className="bg-muted/60 px-2 py-1 text-[10px] font-medium text-muted-foreground">
+                        {getLocaleDisplayLabel(lang, displayLocale)}
+                      </div>
+                      {voices.map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => updateTTSConfig({ edgeVoice: v.id })}
+                          className={cn(
+                            "flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs hover:bg-muted",
+                            ttsConfig.edgeVoice === v.id && "font-semibold text-primary",
+                          )}
+                        >
+                          <span>{v.name}</span>
+                          {ttsConfig.edgeVoice === v.id && <span>✓</span>}
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+
+                {ttsConfig.engine === "dashscope" &&
+                  DASHSCOPE_VOICES.map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => updateTTSConfig({ dashscopeVoice: v.id })}
+                      className={cn(
+                        "flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs hover:bg-muted",
+                        ttsConfig.dashscopeVoice === v.id && "font-semibold text-primary",
+                      )}
+                    >
+                      <span>{v.label}</span>
+                      {ttsConfig.dashscopeVoice === v.id && <span>✓</span>}
+                    </button>
+                  ))}
+
+                {ttsConfig.engine === "system" && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => updateTTSConfig({ voiceName: "", systemVoiceLabel: "" })}
+                      className={cn(
+                        "flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs hover:bg-muted",
+                        selectedSystemVoiceValue === DEFAULT_SYSTEM_VOICE_VALUE &&
+                          "font-semibold text-primary",
+                      )}
+                    >
+                      <span>{t("tts.defaultVoice")}</span>
+                      {selectedSystemVoiceValue === DEFAULT_SYSTEM_VOICE_VALUE && <span>✓</span>}
+                    </button>
+                    {systemVoiceGroups.map(([lang, langVoices]) => (
+                      <div key={lang}>
+                        <div className="bg-muted/60 px-2 py-1 text-[10px] font-medium text-muted-foreground">
+                          {getLocaleDisplayLabel(lang, displayLocale)}
+                        </div>
+                        {langVoices.map((v) => (
+                          <button
+                            key={v.id}
+                            type="button"
+                            onClick={() =>
+                              updateTTSConfig({
+                                voiceName: v.id,
+                                systemVoiceLabel: findSystemVoiceLabel(v.id, systemVoiceOptions),
+                              })
+                            }
+                            className={cn(
+                              "flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs hover:bg-muted",
+                              selectedSystemVoiceValue === v.id && "font-semibold text-primary",
+                            )}
+                          >
+                            <span className="truncate">{v.label}</span>
+                            {selectedSystemVoiceValue === v.id && <span>✓</span>}
+                          </button>
+                        ))}
+                      </div>
+                    ))}
+                  </>
+                )}
+              </PopoverContent>
+            </Popover>
+
+            {/* Storyteller Special Features Settings Popover */}
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 rounded-full"
+                  title={t("storyteller.settingsTitle")}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                side="top"
+                className="z-[80] max-h-[75vh] w-88 overflow-y-auto p-4"
+              >
+                <StorytellerSettingsPanel settings={settings} onUpdate={updateSettings} />
+              </PopoverContent>
+            </Popover>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 rounded-full text-muted-foreground hover:text-foreground"
+                  onClick={onClose}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t("storyteller.exit")}</TooltipContent>
+            </Tooltip>
+          </div>
+        </div>
+      </div>
+    </TooltipProvider>
+  );
+}
+
+function StorytellerSettingsPanel({
+  settings,
+  onUpdate,
+}: {
+  settings: StorytellerSettings;
+  onUpdate: (updates: Partial<StorytellerSettings>) => void;
+}) {
+  const { t } = useTranslation();
+
+  const personaOptions: Array<{
+    id: StorytellerPersona;
+    label: string;
+    desc?: string;
+  }> = [
+    {
+      id: "bedtime",
+      label: t("storyteller.personaBedtime"),
+      desc: t("storyteller.personaBedtimeDesc"),
+    },
+    {
+      id: "storyteller",
+      label: t("storyteller.personaStoryteller"),
+      desc: t("storyteller.personaStorytellerDesc"),
+    },
+    {
+      id: "mentor",
+      label: t("storyteller.personaMentor"),
+      desc: t("storyteller.personaMentorDesc"),
+    },
+    {
+      id: "custom",
+      label: t("storyteller.personaCustom"),
+    },
+  ];
+
+  const condensationOptions: Array<{ id: StorytellerCondensation; label: string }> = [
+    { id: "faithful", label: t("storyteller.condensationFaithful") },
+    { id: "balanced", label: t("storyteller.condensationBalanced") },
+    { id: "concise", label: t("storyteller.condensationConcise") },
+  ];
+
+  const foreshadowOptions: Array<{ id: StorytellerForeshadowingMode; label: string }> = [
+    { id: "off", label: t("storyteller.foreshadowOff") },
+    { id: "occasional", label: t("storyteller.foreshadowOccasional") },
+    { id: "every-page", label: t("storyteller.foreshadowEveryPage") },
+  ];
+
+  const inputModeOptions: Array<{ id: StorytellerPageInputMode; label: string }> = [
+    { id: "text", label: t("storyteller.inputModeText") },
+    { id: "smart", label: t("storyteller.inputModeSmart") },
+    { id: "image", label: t("storyteller.inputModeImage") },
+  ];
+
+  const qualityOptions: Array<{ id: StorytellerImageQuality; label: string }> = [
+    { id: "low", label: t("storyteller.qualityLow") },
+    { id: "medium", label: t("storyteller.qualityMedium") },
+    { id: "high", label: t("storyteller.qualityHigh") },
+  ];
+
+  const languageOptions: Array<{ id: StorytellerNarrationLanguage; label: string }> = [
+    { id: "auto", label: t("storyteller.langAuto") },
+    { id: "zh", label: t("storyteller.langZh") },
+    { id: "en", label: t("storyteller.langEn") },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-1.5 border-b border-border/50 pb-2">
+        <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+        <h3 className="text-xs font-semibold text-foreground">{t("storyteller.settingsTitle")}</h3>
+      </div>
+
+      {/* Persona */}
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-medium text-muted-foreground">
+          {t("storyteller.persona")}
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          {personaOptions.map((opt) => {
+            const active = settings.persona === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onUpdate({ persona: opt.id })}
+                className={cn(
+                  "rounded-lg border px-2.5 py-2 text-left transition-colors",
+                  active
+                    ? "border-amber-500/60 bg-amber-500/10 text-foreground"
+                    : "border-border/60 bg-background hover:bg-muted/60",
+                )}
+              >
+                <div className="text-xs font-medium">{opt.label}</div>
+                {opt.desc && (
+                  <div className="mt-0.5 text-[10px] text-muted-foreground">{opt.desc}</div>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        {settings.persona === "custom" && (
+          <Textarea
+            value={settings.customPersonaPrompt}
+            onChange={(e) => onUpdate({ customPersonaPrompt: e.target.value })}
+            placeholder={t("storyteller.customPromptPlaceholder")}
+            className="mt-1.5 min-h-[68px] text-xs"
+          />
+        )}
+      </div>
+
+      {/* Page Input Mode & Image Quality */}
+      <div className="space-y-2 rounded-xl border border-border/60 bg-muted/30 p-2.5">
+        <div className="text-[11px] font-medium text-foreground">
+          {t("storyteller.pageInputMode")}
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          {inputModeOptions.map((opt) => (
+            <Button
+              key={opt.id}
+              variant={settings.pageInputMode === opt.id ? "default" : "secondary"}
+              size="sm"
+              className="h-7 px-1.5 text-[11px]"
+              onClick={() => onUpdate({ pageInputMode: opt.id })}
+            >
+              {opt.label}
+            </Button>
+          ))}
+        </div>
+
+        {settings.pageInputMode !== "text" && (
+          <div className="space-y-1.5 pt-1">
+            <div className="text-[11px] text-muted-foreground">{t("storyteller.imageQuality")}</div>
+            <div className="grid grid-cols-3 gap-1">
+              {qualityOptions.map((opt) => (
+                <Button
+                  key={opt.id}
+                  variant={settings.imageQuality === opt.id ? "default" : "secondary"}
+                  size="sm"
+                  className="h-7 px-1.5 text-[11px]"
+                  onClick={() => onUpdate({ imageQuality: opt.id })}
+                >
+                  {opt.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Condensation */}
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-medium text-muted-foreground">
+          {t("storyteller.condensation")}
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          {condensationOptions.map((opt) => (
+            <Button
+              key={opt.id}
+              variant={settings.condensation === opt.id ? "default" : "secondary"}
+              size="sm"
+              className="h-7 text-[11px]"
+              onClick={() => onUpdate({ condensation: opt.id })}
+            >
+              {opt.label}
+            </Button>
+          ))}
+        </div>
+      </div>
+
+      {/* Foreshadowing / Cliffhanger */}
+      <div className="space-y-2 rounded-xl border border-amber-500/25 bg-amber-500/5 p-2.5">
+        <div className="text-[11px] font-medium text-foreground">
+          {t("storyteller.foreshadowing")}
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          {foreshadowOptions.map((opt) => (
+            <Button
+              key={opt.id}
+              variant={settings.foreshadowing === opt.id ? "default" : "secondary"}
+              size="sm"
+              className="h-7 px-1.5 text-[11px]"
+              onClick={() => onUpdate({ foreshadowing: opt.id })}
+            >
+              {opt.label}
+            </Button>
+          ))}
+        </div>
+        {settings.foreshadowing !== "off" && (
+          <div className="space-y-1 pt-1">
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <span>{t("storyteller.spoilerHorizon")}</span>
+              <span className="font-medium text-foreground">
+                {t("storyteller.spoilerHorizonValue", { count: settings.spoilerHorizonPages })}
+              </span>
+            </div>
+            <Slider
+              min={1}
+              max={5}
+              step={1}
+              value={[settings.spoilerHorizonPages]}
+              onValueChange={([val]) => {
+                if (typeof val === "number") onUpdate({ spoilerHorizonPages: val });
+              }}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Narration Language */}
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-medium text-muted-foreground">
+          {t("storyteller.narrationLang")}
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          {languageOptions.map((opt) => (
+            <Button
+              key={opt.id}
+              variant={settings.narrationLanguage === opt.id ? "default" : "secondary"}
+              size="sm"
+              className="h-7 text-[11px]"
+              onClick={() => onUpdate({ narrationLanguage: opt.id })}
+            >
+              {opt.label}
+            </Button>
+          ))}
+        </div>
+      </div>
+
+      {/* Switches & Sliders */}
+      <div className="space-y-2.5 border-t border-border/50 pt-2.5">
+        <div className="flex items-center justify-between">
+          <span className="text-xs text-foreground">{t("storyteller.doubleSpread")}</span>
+          <Switch
+            checked={settings.preferDoublePageSpread}
+            onCheckedChange={(checked) => onUpdate({ preferDoublePageSpread: checked })}
+          />
+        </div>
+        <div className="flex items-center justify-between">
+          <span className="text-xs text-foreground">{t("storyteller.showSubtitles")}</span>
+          <Switch
+            checked={settings.showSubtitles}
+            onCheckedChange={(checked) => onUpdate({ showSubtitles: checked })}
+          />
+        </div>
+        <div className="flex items-center justify-between">
+          <span className="text-xs text-foreground">{t("storyteller.prefetchNext")}</span>
+          <Switch
+            checked={settings.prefetchNextPage}
+            onCheckedChange={(checked) => onUpdate({ prefetchNextPage: checked })}
+          />
+        </div>
+        {settings.prefetchNextPage && (
+          <div className="space-y-1 pt-0.5">
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <span>{t("storyteller.prefetchCount")}</span>
+              <span className="tabular-nums text-foreground">
+                {t("storyteller.prefetchCountValue", { count: settings.prefetchCount ?? 3 })}
+              </span>
+            </div>
+            <Slider
+              min={1}
+              max={5}
+              step={1}
+              value={[settings.prefetchCount ?? 3]}
+              onValueChange={([val]) => {
+                if (typeof val === "number") onUpdate({ prefetchCount: val });
+              }}
+            />
+          </div>
+        )}
+        <div className="space-y-1 pt-0.5">
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>{t("storyteller.pageTurnDelay")}</span>
+            <span className="tabular-nums text-foreground">
+              {(settings.pageTurnDelayMs / 1000).toFixed(2)}s
+            </span>
+          </div>
+          <Slider
+            min={0}
+            max={2000}
+            step={150}
+            value={[settings.pageTurnDelayMs]}
+            onValueChange={([val]) => {
+              if (typeof val === "number") onUpdate({ pageTurnDelayMs: val });
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
