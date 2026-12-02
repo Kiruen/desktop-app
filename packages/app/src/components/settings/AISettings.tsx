@@ -1,3 +1,4 @@
+import { OllamaStatus } from "./OllamaStatus";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
@@ -217,7 +218,7 @@ function EndpointCard({
     setTestMessage("");
     try {
       const result = await testAIEndpoint(endpoint, {
-        model: testModel === "__auto__" ? undefined : testModel,
+        model: testModel === "__auto__" ? (isActive ? activeModel : undefined) : testModel,
       });
       setTestState("success");
       setTestMessage(
@@ -231,7 +232,7 @@ function EndpointCard({
       setTestState("error");
       setTestMessage(err instanceof Error ? err.message : t("settings.ai_testFailed"));
     }
-  }, [endpoint, t, testModel]);
+  }, [endpoint, t, testModel, isActive, activeModel]);
 
   return (
     <div
@@ -423,14 +424,9 @@ function EndpointCard({
                   )}
                 </div>
               )}
-            {endpoint.provider === "ollama" && (
-              <div className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
-                {t(
-                  "settings.ai_ollamaCorsHint",
-                  "Can't connect to Ollama? Set OLLAMA_ORIGINS=* and restart Ollama.",
-                )}
-              </div>
-            )}
+            {endpoint.provider === "ollama" && !endpoint.useExactRequestUrl &&
+              <OllamaStatus key={endpoint.id + endpoint.baseUrl}
+                endpoint={endpoint} model={testModel !== "__auto__" ? testModel : (isActive && activeModel) || endpoint.models[0]} />}
             <div className="mt-2 space-y-2 rounded-md border border-border/60 bg-background/60 p-2">
               <div>
                 <div className="mb-1 flex items-center justify-between gap-2">

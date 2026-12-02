@@ -13,6 +13,7 @@ export default defineConfig({
   use: {
     ...devices["Desktop Chrome"],
     baseURL,
+    ...(process.env.OLLAMA_REAL_VOICE ? { channel: "msedge", headless: false } : {}),
     locale: "en-US",
     trace: "retain-on-failure",
     screenshot: "only-on-failure",

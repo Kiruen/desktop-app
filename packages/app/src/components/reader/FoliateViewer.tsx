@@ -1,3 +1,4 @@
+import type { StorySourceCue } from "@app/core/storyteller";
 import { useBookShortcuts } from "@/hooks/reader/useBookShortcuts";
 import { useFoliateEvents } from "@/hooks/reader/useFoliateEvents";
 import type { FoliateView } from "@/hooks/reader/useFoliateView";
@@ -787,10 +788,12 @@ export interface FoliateViewerHandle {
     before?: number,
     after?: number,
   ) => Promise<{ before: TTSSegmentDetail[]; after: TTSSegmentDetail[] }>;
+  highlightStorySource: (index: number, cue?: StorySourceCue | null) => void;
   getStorytellerPageSnapshot: (options?: {
     lookaheadPages?: number;
     nextSpreadPreview?: boolean;
     spreadOffset?: number;
+    sectionIndex?: number;
     pageInputMode?: StorytellerPageInputMode;
     imageQuality?: StorytellerImageQuality;
   }) => Promise<StorytellerPageSnapshot | null>;
@@ -1785,13 +1788,14 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         lookaheadPages?: number;
         nextSpreadPreview?: boolean;
         spreadOffset?: number;
+        sectionIndex?: number;
         pageInputMode?: StorytellerPageInputMode;
         imageQuality?: StorytellerImageQuality;
       }): Promise<StorytellerPageSnapshot | null> => {
         const view = viewRef.current;
         if (!view) return null;
 
-        const lookaheadPages = Math.max(1, Math.min(5, options?.lookaheadPages ?? 2));
+        const lookaheadPages = Math.max(0, Math.min(5, options?.lookaheadPages ?? 2));
         const pageInputMode = options?.pageInputMode ?? "text";
         const imageQuality = options?.imageQuality ?? "low";
         const spreadOffset = options?.spreadOffset ?? (options?.nextSpreadPreview ? 1 : 0);
@@ -1808,94 +1812,41 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           } | null;
           const contents = getRendererContents(view);
 
-          const visibleIndices = getVisibleFixedLayoutIndices(view, contents);
-
-          let targetIndices = visibleIndices;
-          if (spreadOffset > 0) {
-            const spreadAttr = renderer?.getAttribute?.("spread") ?? bookDoc.rendition?.spread;
-            const isPortrait =
-              (renderer?.clientHeight ?? 0) > (renderer?.clientWidth ?? 1) && spreadAttr !== "both";
-            const isSingle = spreadAttr === "none" || isPortrait;
-
-            let cursorLast = visibleIndices[visibleIndices.length - 1] ?? 0;
-            for (let step = 0; step < spreadOffset; step++) {
-              if (totalSections <= 0 || cursorLast >= totalSections - 1) return null;
-              const firstNext = cursorLast + 1;
-              if (isSingle || bookDoc.sections?.[firstNext]?.pageSpread === "center") {
-                targetIndices = [firstNext];
-              } else if (firstNext + 1 < totalSections) {
-                targetIndices = [firstNext, firstNext + 1];
-              } else {
-                targetIndices = [firstNext];
-              }
-              cursorLast = targetIndices[targetIndices.length - 1] ?? firstNext;
-            }
-          }
-
+          const active = renderer?.index ?? getVisibleFixedLayoutIndices(view, contents)[0] ?? 0;
+          const firstIdx = options?.sectionIndex ?? active + spreadOffset;
+          if (firstIdx < 0 || firstIdx >= totalSections) return null;
+          const lastIdx = firstIdx;
+          const liveDoc = contents.find((item) => item.index === firstIdx ||
+            (item.doc && pdfDocIndexRef.current.get(item.doc) === firstIdx))?.doc;
           let combinedText = "";
           if (pageInputMode !== "image") {
-            const pageTexts: string[] = [];
-            for (const idx of targetIndices) {
-              let text = await readSectionPlainText(idx);
-              if (!text) {
-                const liveDoc = contents.find(
-                  (item) =>
-                    item.index === idx ||
-                    (item.doc && pdfDocIndexRef.current.get(item.doc) === idx),
-                )?.doc;
-                text = normalizeTTSSegmentText(liveDoc?.body?.textContent);
-              }
-              if (text) pageTexts.push(text);
-            }
-            combinedText = pageTexts.join("\n\n").trim();
+            combinedText = (await readSectionPlainText(firstIdx)) ||
+              normalizeTTSSegmentText(liveDoc?.querySelector(".textLayer")?.textContent);
           }
-
-          // Capture rendered page images when in "image" mode, or "smart" mode with sparse text
+          if (pageInputMode === "text" && !combinedText.trim()) throw new Error("本页没有可提取的文字，请在说书设置中选择智能或截图模式。");
           let pageImages: string[] | undefined;
-          const needsImage =
-            pageInputMode === "image" || (pageInputMode === "smart" && combinedText.length < 40);
-          if (needsImage) {
-            if (spreadOffset > 0) {
-              // Offscreen future spreads don't have rendered canvases in DOM; skip image prefetch
-              return null;
-            }
-            const captured: string[] = [];
-            for (const idx of targetIndices) {
-              const liveDoc = contents.find(
-                (item) =>
-                  item.visible !== false &&
-                  (item.index === idx ||
-                    (item.doc && pdfDocIndexRef.current.get(item.doc) === idx)),
-              )?.doc;
-              if (liveDoc) {
-                const imgUrl = await captureFixedPageAsDataUrl(liveDoc, imageQuality);
-                if (imgUrl) captured.push(imgUrl);
-              }
-            }
-            if (captured.length > 0) {
-              pageImages = captured;
-            }
+          if (pageInputMode === "image" || (pageInputMode === "smart" && !combinedText.trim())) {
+            const section = bookDoc.sections?.[firstIdx] as
+              { renderStoryImage?: (quality: StorytellerImageQuality) => Promise<string> } | undefined;
+            const image = section?.renderStoryImage
+              ? await section.renderStoryImage(imageQuality)
+              : liveDoc && await captureFixedPageAsDataUrl(liveDoc, imageQuality);
+            if (!image) throw new Error("无法读取本页画面");
+            pageImages = [image];
           }
 
-          const firstIdx = targetIndices[0] ?? 0;
-          const lastIdx = targetIndices[targetIndices.length - 1] ?? firstIdx;
           const upcomingParts: string[] = [];
           for (let i = 1; i <= lookaheadPages; i++) {
             const nextIdx = lastIdx + i;
             if (nextIdx >= totalSections) break;
             const t = await readSectionPlainText(nextIdx);
-            if (t) upcomingParts.push(`[P.${nextIdx + 1}] ${t}`);
+            if (t) upcomingParts.push(`[P.${nextIdx + 1}] ${t.slice(0, Math.floor(420 / lookaheadPages))}`);
           }
 
-          const pageLabel =
-            targetIndices.length > 1
-              ? `${firstIdx + 1}-${lastIdx + 1} / ${totalSections || lastIdx + 1}`
-              : `${firstIdx + 1} / ${totalSections || firstIdx + 1}`;
-
           return {
-            pageKey: `fixed:${targetIndices.join("-")}`,
-            pageLabel,
-            chapterTitle,
+            pageKey: `fixed:${firstIdx}`,
+            pageLabel: `${firstIdx + 1} / ${totalSections}`,
+            chapterTitle: spreadOffset || options?.sectionIndex !== undefined ? "" : chapterTitle,
             currentText: combinedText,
             pageImages,
             upcomingText: upcomingParts.join("\n\n").slice(0, 1200),
@@ -1906,7 +1857,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         }
 
         // Reflowable books (EPUB, MOBI, TXT, FB2, etc.)
-        if (spreadOffset > 0) {
+        if (spreadOffset !== 0 || options?.sectionIndex !== undefined) {
           return null;
         }
 
@@ -2090,6 +2041,48 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         getVisibleText: getVisibleTextFromRenderer,
         getVisibleTTSSegments,
         getTTSSegmentContext,
+        highlightStorySource: (index, cue) => {
+          const view = viewRef.current;
+          if (!view) return;
+          for (const item of getRendererContents(view)) {
+            const doc = item.doc;
+            if (!doc) continue;
+            doc.querySelectorAll("[data-story-source]").forEach(el => el.remove());
+            if (!cue || item.visible === false || (item.index ?? pdfDocIndexRef.current.get(doc)) !== index) continue;
+            const canvas = doc.querySelector("canvas");
+            if (!canvas) continue;
+            const page = canvas.getBoundingClientRect();
+            let rects: Array<{ left: number; top: number; width: number; height: number }> = [];
+            if ("top" in cue) {
+              rects = [{ left: page.left, top: page.top + page.height * cue.top / 100,
+                width: page.width, height: page.height * (cue.bottom - cue.top) / 100 }];
+            } else {
+              const spans = [...doc.querySelectorAll(".textLayer span")].filter(span => !span.childElementCount);
+              const compact = (value: string) => value.replace(/\s/g, "");
+              const tokens = spans.map(span => compact(span.textContent ?? ""));
+              const target = compact(cue.text);
+              const start = tokens.join("").indexOf(target);
+              if (!target || start < 0) continue;
+              let offset = 0;
+              rects = spans.flatMap((span, i) => {
+                const end = offset + tokens[i].length;
+                const selected = end > start && offset < start + target.length && tokens[i].length;
+                offset = end;
+                return selected ? [span.getBoundingClientRect()] : [];
+              });
+            }
+            for (const rect of rects) {
+              const mark = doc.createElement("div");
+              mark.dataset.storySource = "true";
+              mark.setAttribute("aria-hidden", "true");
+              Object.assign(mark.style, { position: "absolute", pointerEvents: "none",
+                left: rect.left + (doc.defaultView?.scrollX ?? 0) + "px", top: rect.top + (doc.defaultView?.scrollY ?? 0) + "px",
+                width: rect.width + "px", height: rect.height + "px",
+                background: "rgba(255, 191, 45, .32)", borderRadius: "2px", zIndex: "5" });
+              doc.body.append(mark);
+            }
+          }
+        },
         getStorytellerPageSnapshot,
         setTTSHighlight: async (cfi: string | null, color?: string) => {
           ttsHighlightStateRef.current = {

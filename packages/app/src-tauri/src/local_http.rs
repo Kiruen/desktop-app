@@ -1,4 +1,16 @@
 use serde::Serialize;
+use std::{collections::HashMap, sync::Mutex};
+use tokio::sync::oneshot;
+
+#[derive(Default)]
+pub struct LocalRequests(Mutex<HashMap<String, oneshot::Sender<()>>>);
+
+#[tauri::command]
+pub fn cancel_local_http(request_id: String, state: tauri::State<LocalRequests>) {
+    if let Some(cancel) = state.0.lock().unwrap().remove(&request_id) {
+        let _ = cancel.send(());
+    }
+}
 use tauri::ipc::Channel;
 
 #[derive(Clone, Serialize)]
@@ -33,6 +45,25 @@ fn rewrite_localhost_ipv4(raw_url: &str) -> String {
 /// without system proxy interference or WebView `Origin` headers (which trigger 403 on Ollama).
 #[tauri::command]
 pub async fn local_http_fetch(
+    request_id: String,
+    state: tauri::State<'_, LocalRequests>,
+    url: String,
+    method: String,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+    on_event: Channel<LocalHttpStreamEvent>,
+) -> Result<(), String> {
+    let (cancel, cancelled) = oneshot::channel();
+    state.0.lock().unwrap().insert(request_id.clone(), cancel);
+    let result = tokio::select! {
+        result = stream_request(url, method, headers, body, on_event) => result,
+        _ = cancelled => Ok(()),
+    };
+    state.0.lock().unwrap().remove(&request_id);
+    result
+}
+
+async fn stream_request(
     url: String,
     method: String,
     headers: Vec<(String, String)>,

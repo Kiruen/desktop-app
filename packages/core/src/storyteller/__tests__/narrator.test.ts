@@ -1,7 +1,9 @@
+import { testAIEndpoint } from "../../ai/test-endpoint";
 import { describe, expect, it } from "vitest";
 import { useStorytellerStore } from "../../stores/storyteller-store";
 import type { AIConfig } from "../../types";
 import {
+  narrationCues,
   extractNarrationTail,
   generateStorytellerNarrationStream,
   parseStorytellerResponse,
@@ -12,6 +14,11 @@ import { buildStorytellerPrompts } from "../prompt";
 import { DEFAULT_STORYTELLER_SETTINGS } from "../types";
 
 describe("storyteller prompt, cache & narrator", () => {
+  it("maps narration to the cited passage or screenshot region and clears transitions", () => {
+    const script = "[2]改写。 [0]伏笔。 [1]回顾。 [y21-38]插画。 [y99-20]无效。";
+    expect(narrationCues(script, ["改写。", "伏笔。", "回顾。", "插画。", "无效。"], ["甲", "乙"]))
+      .toEqual([{ text: "乙" }, null, { text: "甲" }, { top: 21, bottom: 38 }, null]);
+  });
   it("builds compact prompts with cross-page memory and foreshadowing", () => {
     const { systemPrompt, userPrompt } = buildStorytellerPrompts({
       bookTitle: "小王子",
@@ -124,27 +131,11 @@ describe("storyteller prompt, cache & narrator", () => {
     expect(store.getCachedPage("book-test", "fixed:4")).toBeNull();
   });
 
-  it("streams narration from local Ollama when tray service is available", async () => {
-    let ollamaReady = false;
-    let model = "qwen3.5:2b";
-    try {
-      const resp = await fetch("http://127.0.0.1:11434/api/tags", {
-        signal: AbortSignal.timeout(1500),
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as { models?: Array<{ name: string }> };
-        const names = (data.models ?? []).map((m) => m.name);
-        if (names.length > 0) {
-          ollamaReady = true;
-          model = names.find((n) => n.includes("2b")) ?? names[0];
-        }
-      }
-    } catch {
-      ollamaReady = false;
-    }
-
-    if (!ollamaReady) return;
-
+  it.skipIf(!process.env.OLLAMA_TEST_URL)("streams narration from the configured Ollama model", async () => {
+    const baseUrl = process.env.OLLAMA_TEST_URL!;
+    const model = process.env.OLLAMA_TEST_MODEL || "qwen3.5:9b";
+    const response = await fetch(baseUrl + "/api/tags");
+    expect((await response.json()).models.map((entry: { name: string }) => entry.name)).toContain(model);
     const aiConfig: AIConfig = {
       endpoints: [
         {
@@ -152,7 +143,7 @@ describe("storyteller prompt, cache & narrator", () => {
           name: "Ollama",
           provider: "ollama",
           apiKey: "",
-          baseUrl: "http://127.0.0.1:11434",
+          baseUrl,
           useExactRequestUrl: false,
           models: [model],
           modelsFetched: true,
@@ -166,6 +157,7 @@ describe("storyteller prompt, cache & narrator", () => {
       thinkingEnabled: false,
     };
 
+    expect((await testAIEndpoint(aiConfig.endpoints[0], { model })).testedModel).toBe(model);
     let firstSentenceAt = 0;
     const result = await generateStorytellerNarrationStream({
       aiConfig,
@@ -207,5 +199,5 @@ describe("storyteller prompt, cache & narrator", () => {
     expect(result.script.length).toBeGreaterThan(10);
     expect(result.speechSegments.length).toBeGreaterThanOrEqual(1);
     expect(result.promptPreview?.firstSentenceMs ?? 0).toBeGreaterThan(0);
-  }, 60000);
+  }, 180000);
 });

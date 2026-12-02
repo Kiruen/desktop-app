@@ -201,6 +201,7 @@
     "spoilerHorizon": "Lookahead Horizon",
     "spoilerHorizonValue": "{{count}} pages ahead",
     "doubleSpread": "Big-Book Double Spread",
+    "highlightSource": "Highlight Spoken Passage",
     "showSubtitles": "Show Live Subtitles",
     "prefetchNext": "Prefetch Next Page",
     "pageTurnDelay": "Page Turn Pause",

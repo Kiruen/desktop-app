@@ -1368,7 +1368,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
         }
         void cb();
       }
-      storyteller.notifyRelocate();
+      storyteller.notifyRelocate(isFixedLayout ? detail.section?.current : undefined);
     },
     [
       tabId,

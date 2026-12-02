@@ -201,6 +201,7 @@
     "spoilerHorizon": "往后偷看页数",
     "spoilerHorizonValue": "往后 {{count}} 页",
     "doubleSpread": "双页大书展示",
+    "highlightSource": "高亮正在讲解的原文",
     "showSubtitles": "显示说书字幕",
     "prefetchNext": "后台预生成下一页",
     "pageTurnDelay": "翻页停顿",

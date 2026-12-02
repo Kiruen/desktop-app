@@ -1,3 +1,4 @@
+import { ollamaRequest } from "./ollama";
 import type { AIEndpoint } from "../types";
 import { getDefaultBaseUrl, providerRequiresApiKey } from "../utils";
 import { logAIEndpointDebug, summarizeDebugText } from "./request-debug";
@@ -324,6 +325,9 @@ export function getAIEndpointRequestPreview(endpoint: AIEndpoint, preferredModel
   const chosenModel = preferredModel?.trim() || endpoint.models[0] || "{model}";
 
   switch (endpoint.provider) {
+    case "ollama":
+      if (!endpoint.useExactRequestUrl) return buildProviderModelsUrl("ollama", baseUrl, endpoint.apiKey, false).replace(/tags$/, "chat");
+      return baseUrl;
     case "anthropic":
       return `${resolveProviderBaseUrl("anthropic", baseUrl, endpoint.useExactRequestUrl)}/messages`;
     case "google":
@@ -464,10 +468,20 @@ export async function testAIEndpoint(
         const msg = pingErr instanceof Error ? pingErr.message : String(pingErr);
         throw new Error(
           `Cannot reach Ollama at ${endpoint.baseUrl || "http://localhost:11434"}. ` +
-          `Make sure Ollama is running and set OLLAMA_ORIGINS=* if needed. (${msg})`,
+          `Check the server address and whether Ollama is listening. (${msg})`,
         );
       }
-      requestUrl = await testOpenAICompatible(endpoint, model);
+      if (endpoint.useExactRequestUrl) {
+        requestUrl = await testOpenAICompatible(endpoint, model);
+      } else {
+        const response = await ollamaRequest(endpoint, "chat", {
+          model, messages: [{ role: "user", content: "Reply OK." }], stream: false,
+          think: false, options: { num_ctx: 4096, num_predict: 4, temperature: 0 },
+        }, AbortSignal.timeout(120000));
+        const result = await response.json();
+        if (!result.done || !result.message) throw new Error("Ollama returned an incomplete reply");
+        requestUrl = buildProviderModelsUrl("ollama", endpoint.baseUrl, endpoint.apiKey, false).replace(/tags$/, "chat");
+      }
       break;
     case "lmstudio":
       requestUrl = await testOpenAICompatible(endpoint, model);

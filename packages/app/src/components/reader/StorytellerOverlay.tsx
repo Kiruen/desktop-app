@@ -463,6 +463,7 @@ export function StorytellerOverlay({
                   variant="ghost"
                   size="icon"
                   className="h-8 w-8 rounded-full"
+                  aria-label={t("storyteller.prevPage")}
                   onClick={() => void onPrevPage()}
                 >
                   <SkipBack className="h-3.5 w-3.5" />
@@ -477,6 +478,7 @@ export function StorytellerOverlay({
                   variant="ghost"
                   size="icon"
                   className="h-8 w-8 rounded-full"
+                  aria-label={t("storyteller.replayPage")}
                   onClick={() => void onReplayPage()}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -505,6 +507,7 @@ export function StorytellerOverlay({
                   variant="ghost"
                   size="icon"
                   className="h-8 w-8 rounded-full"
+                  aria-label={t("storyteller.nextPage")}
                   onClick={() => void onNextPage()}
                 >
                   <SkipForward className="h-3.5 w-3.5" />
@@ -519,6 +522,7 @@ export function StorytellerOverlay({
                   variant="ghost"
                   size="icon"
                   className="h-8 w-8 rounded-full text-muted-foreground hover:text-amber-600"
+                  aria-label={t("storyteller.clearPageCache")}
                   onClick={onClearPageCache}
                 >
                   <Eraser className="h-3.5 w-3.5" />
@@ -952,9 +956,16 @@ function StorytellerSettingsPanel({
 
       {/* Switches & Sliders */}
       <div className="space-y-2.5 border-t border-border/50 pt-2.5">
+        <label className="flex items-center justify-between text-xs text-foreground">
+          {t("storyteller.highlightSource", "Highlight spoken passage")}
+          <Switch checked={settings.highlightSource}
+            aria-label={t("storyteller.highlightSource", "Highlight spoken passage")}
+            onCheckedChange={(checked) => onUpdate({ highlightSource: checked })} />
+        </label>
         <div className="flex items-center justify-between">
           <span className="text-xs text-foreground">{t("storyteller.doubleSpread")}</span>
           <Switch
+            aria-label={t("storyteller.doubleSpread")}
             checked={settings.preferDoublePageSpread}
             onCheckedChange={(checked) => onUpdate({ preferDoublePageSpread: checked })}
           />
@@ -962,6 +973,7 @@ function StorytellerSettingsPanel({
         <div className="flex items-center justify-between">
           <span className="text-xs text-foreground">{t("storyteller.showSubtitles")}</span>
           <Switch
+            aria-label={t("storyteller.showSubtitles")}
             checked={settings.showSubtitles}
             onCheckedChange={(checked) => onUpdate({ showSubtitles: checked })}
           />
@@ -969,6 +981,7 @@ function StorytellerSettingsPanel({
         <div className="flex items-center justify-between">
           <span className="text-xs text-foreground">{t("storyteller.prefetchNext")}</span>
           <Switch
+            aria-label={t("storyteller.prefetchNext")}
             checked={settings.prefetchNextPage}
             onCheckedChange={(checked) => onUpdate({ prefetchNextPage: checked })}
           />

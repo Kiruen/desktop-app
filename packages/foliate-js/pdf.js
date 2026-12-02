@@ -724,6 +724,21 @@ async function _buildPDFBook(pdf, fileName) {
   const textDocumentCache = new Map();
   book.sections = Array.from({ length: numPages }, (_, i) => ({
     id: i,
+    renderStoryImage: async (quality) => {
+      const page = await pdf.getPage(i + 1);
+      const original = page.getViewport({ scale: 1 });
+      const [edge, jpeg] = { low: [768, 0.5], medium: [1024, 0.65], high: [1440, 0.8] }[quality];
+      const viewport = page.getViewport({ scale: edge / Math.max(original.width, original.height) });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      try {
+        await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+        return canvas.toDataURL("image/jpeg", jpeg);
+      } finally {
+        canvas.width = canvas.height = 0;
+      }
+    },
     load: async () => {
       const cached = cache.get(i);
       if (cached) return cached;

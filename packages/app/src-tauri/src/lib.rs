@@ -103,6 +103,7 @@ pub fn run() {
         .plugin(tauri_plugin_websocket::init())
         .plugin(tauri_plugin_window_state::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(local_http::LocalRequests::default())
         .manage(VectorDBState {
             db: Mutex::new(None),
         })
@@ -124,6 +125,7 @@ pub fn run() {
             vector::vector_reinit,
             vector::vector_shutdown,
             local_http::local_http_fetch,
+            local_http::cancel_local_http,
             get_webview_version,
         ])
         .setup(|app| {

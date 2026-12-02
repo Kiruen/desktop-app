@@ -6,7 +6,7 @@ import { makePdf } from "./pdf-fixture";
 
 const root = "/app-data";
 const fixturePath = "/fixtures/sample.pdf";
-const aiBaseUrl = "http://127.0.0.1:9876";
+
 export const spokenStory = "The silver key unlocks a surprising mystery.";
 export const summary = "The clockmaker discovered a mysterious key.";
 
@@ -24,26 +24,28 @@ interface CommandArgs {
   url?: string;
 }
 
-export async function installDesktopFixture(page: Page, options: { storyteller?: boolean } = {}) {
+export async function installDesktopFixture(page: Page, options: { storyteller?: boolean; live?: boolean; inputMode?: "image" | "smart" | "text"; prefetch?: boolean } = {}) {
   const files = new Map<string, Buffer>([[fixturePath, makePdf()]]);
   const directories = new Set<string>(["/", root, "/fixtures"]);
   const databases = new Map<string, DatabaseSync>();
   const unknownCommands: string[] = [];
   const storyRequests: unknown[] = [];
 
+  const aiBaseUrl = options.live ? process.env.OLLAMA_TEST_URL! : "http://127.0.0.1:9876";
+  const model = options.live ? process.env.OLLAMA_TEST_MODEL || "qwen3.5:9b" : "fixture-model";
   const aiConfig = {
       endpoints: [{
         id: "fixture",
         name: "Test LLM",
-        provider: "openai",
+        provider: options.live ? "ollama" : "openai",
         apiKey: "fixture-key",
         baseUrl: aiBaseUrl,
         useExactRequestUrl: false,
-        models: ["fixture-model"],
+        models: [model],
         modelsFetched: true,
       }],
       activeEndpointId: "fixture",
-      activeModel: options.storyteller ? "fixture-model" : "",
+      activeModel: options.storyteller ? model : "",
       temperature: 0.7,
       maxTokens: 512,
       slidingWindowSize: 6,
@@ -72,7 +74,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
   })));
   if (options.storyteller) {
     files.set(root + "/app-store/storyteller.json", Buffer.from(JSON.stringify({
-      settings: { prefetchNextPage: false, preferDoublePageSpread: false, pageTurnDelayMs: 2500 },
+      settings: { pageInputMode: options.inputMode || "text", foreshadowing: "off", prefetchNextPage: options.prefetch || false, preferDoublePageSpread: false, pageTurnDelayMs: 2500 },
     })));
   }
 
@@ -111,6 +113,32 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
   // A PDF with base-14 Helvetica can use a standard-font fallback. Keep the browser
   // suite network-isolated so a CDN outage cannot affect its result.
   await page.route("https://**/*", (route) => route.abort());
+  const liveRequests = new Map<string, AbortController>();
+  if (options.live) {
+    await page.exposeFunction("__liveOllama", async (
+      request: { url: string; method: string; body?: number[]; requestId: string }, channel: number,
+    ) => {
+      const url = new URL(request.url);
+      if (url.origin !== new URL(aiBaseUrl).origin ||
+          !["/api/chat", "/api/ps", "/api/tags", "/api/generate"].includes(url.pathname)) {
+        throw new Error("Unexpected model URL " + url);
+      }
+      const controller = new AbortController();
+      liveRequests.set(request.requestId, controller);
+      let index = 0;
+      const emit = async (message: unknown) => page.evaluate(([id, event]) => {
+        (window as any).__fixtureChannel(id, event);
+      }, [channel, { index: index++, message }] as const);
+      try {
+        const body = request.body ? Buffer.from(request.body).toString("utf8") : undefined;
+        if (url.pathname === "/api/chat" && body) storyRequests.push(JSON.parse(body));
+        const response = await fetch(url, { method: request.method, body, headers: { "content-type": "application/json" }, signal: controller.signal });
+        await emit({ event: "start", data: { status: response.status, statusText: response.statusText, headers: [...response.headers] } });
+        for await (const chunk of response.body!) await emit({ event: "chunk", data: [...chunk] });
+        await emit({ event: "end" });
+      } finally { liveRequests.delete(request.requestId); }
+    });
+  }
   await page.exposeFunction("__desktopFixtureInvoke", (
     command: string,
     args: CommandArgs | number[] = {},
@@ -121,6 +149,9 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
     const values = params.values ?? [];
 
     switch (command) {
+      case "cancel_local_http":
+        liveRequests.get((params as {requestId: string}).requestId)?.abort();
+        return;
       case "plugin:path|resolve_directory":
         return root;
       case "plugin:path|join":
@@ -218,14 +249,16 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
     }
   });
 
-  await page.addInitScript(() => {
+  await page.addInitScript((realSpeech) => {
     const fixture = window as typeof window & {
       __desktopFixtureInvoke: (command: string, args: unknown, path?: string) => Promise<any>;
       __fixtureSpeech: { utterances: string[]; controls: string[] };
     };
+    localStorage.setItem("app-reader-toolbar-pinned", "true");
     localStorage.setItem("app-reader-tour-seen", "true");
     let callbackId = 0;
     const callbacks = new Map<number, (result: unknown) => void>();
+    (window as any).__fixtureChannel = (id: number, event: unknown) => callbacks.get(id)?.(event);
     const transformCallback = (callback: (result: unknown) => void, once = false) => {
       const id = ++callbackId;
       callbacks.set(id, (value) => {
@@ -250,6 +283,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
             const source = payload as { onEvent: { toJSON(): string }; [key: string]: unknown };
             const { onEvent, ...request } = source;
             const id = Number(onEvent.toJSON().split(":").at(-1));
+            if ((window as any).__liveOllama) return (window as any).__liveOllama(request, id);
             const result = await fixture.__desktopFixtureInvoke(command, request);
             const events = [
               { event: "start", data: { status: result.status, statusText: "Fixture", headers: [["content-type", "text/event-stream"]] } },
@@ -273,6 +307,14 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
       utterances,
       controls,
     };
+    if (realSpeech) {
+      const original = window.speechSynthesis.speak.bind(window.speechSynthesis);
+      window.speechSynthesis.speak = (utterance) => {
+        utterance.addEventListener("start", () => utterances.push(utterance.text), { once: true });
+        original(utterance);
+      };
+      return;
+    }
     const speech = new EventTarget();
     Object.defineProperties(speech, {
       speaking: { get: () => current !== null },
@@ -303,17 +345,26 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
       },
     });
     Object.defineProperty(window, "speechSynthesis", { configurable: true, value: speech });
-  });
+  }, Boolean(options.live && process.env.OLLAMA_REAL_VOICE));
 
+  const cachedNarrations = () => {
+    const file = files.get(root + "/app-store/storyteller.json");
+    const cache = file ? JSON.parse(file.toString("utf8")).cachedPagesByBook ?? {} : {};
+    return Object.values(cache).flatMap(pages => Object.values(pages as Record<string, unknown>));
+  };
   return {
     unknownCommands,
     storyRequests,
+    cachedNarrations,
+    settings: () => JSON.parse(read(root + "/app-store/storyteller.json").toString("utf8")).settings,
+    savedNarrations: () => cachedNarrations().length,
     books() {
       return [...databases.values()].flatMap((database) => database.prepare(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'books'",
       ).get() ? database.prepare("SELECT * FROM books").all() : []);
     },
     dispose() {
+      for (const request of liveRequests.values()) request.abort();
       for (const database of databases.values()) database.close();
     },
   };

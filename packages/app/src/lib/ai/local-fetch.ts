@@ -14,12 +14,17 @@ type LocalHttpStreamEvent =
   | { event: "end" }
   | { event: "error"; data: string };
 
-function isLoopbackHttpUrl(rawUrl: string): boolean {
+function isLocalHttpUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
     const host = parsed.hostname.toLowerCase();
-    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+    if (host === "localhost" || host === "[::1]") return true;
+    if (/^\[f[cd][\da-f]{2}:/.test(host)) return true;
+    if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
+    const [first, second] = host.split(".").map(Number);
+    return first === 127 || first === 10 || (first === 192 && second === 168)
+      || (first === 172 && second >= 16 && second <= 31);
   } catch {
     return false;
   }
@@ -61,6 +66,7 @@ async function fetchViaLocalRustProxy(
     });
 
     const onEvent = new Channel<LocalHttpStreamEvent>((message) => {
+      if (ended || req.signal.aborted) return;
       if (message.event === "start") {
         if (settled) return;
         settled = true;
@@ -102,7 +108,9 @@ async function fetchViaLocalRustProxy(
       }
     });
 
+    const requestId = crypto.randomUUID();
     const onAbort = () => {
+      void invoke("cancel_local_http", { requestId }).catch(() => {});
       if (!settled) {
         settled = true;
         reject(new DOMException("The operation was aborted.", "AbortError"));
@@ -117,7 +125,9 @@ async function fetchViaLocalRustProxy(
     };
     req.signal?.addEventListener("abort", onAbort, { once: true });
 
+    if (req.signal.aborted) { onAbort(); return; }
     void invoke("local_http_fetch", {
+      requestId,
       url: req.url,
       method: req.method,
       headers,
@@ -130,13 +140,13 @@ async function fetchViaLocalRustProxy(
       } else if (streamController && !ended) {
         streamController.error(err instanceof Error ? err : new Error(String(err)));
       }
-    });
+    }).finally(() => req.signal.removeEventListener("abort", onAbort));
   });
 }
 
 /**
  * Desktop fetch adapter for AI requests:
- * - Loopback URLs (Ollama / LM Studio / local servers) go through Rust reqwest with
+ * - Loopback and private LAN URLs (Ollama / LM Studio / local servers) go through Rust reqwest with
  *   `no_proxy()` and stripped `Origin` headers so Ollama never returns 403 Forbidden.
  * - Remote URLs use `@tauri-apps/plugin-http` to bypass CORS.
  */
@@ -147,7 +157,7 @@ export const desktopAIFetch: typeof globalThis.fetch = async (
   const url =
     typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
 
-  if (isLoopbackHttpUrl(url)) {
+  if (isLocalHttpUrl(url)) {
     return fetchViaLocalRustProxy(input, init);
   }
   return (tauriFetch as typeof globalThis.fetch)(input, init);

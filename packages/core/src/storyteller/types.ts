@@ -33,6 +33,7 @@ export interface StorytellerSettings {
   preferDoublePageSpread: boolean;
   /** Show live teleprompter / subtitle dock */
   showSubtitles: boolean;
+  highlightSource: boolean;
   /** Natural breath pause (ms) before flipping to the next page */
   pageTurnDelayMs: number;
   /** Pre-generate upcoming pages' scripts while the current page is playing */
@@ -51,8 +52,9 @@ export const DEFAULT_STORYTELLER_SETTINGS: StorytellerSettings = {
   spoilerHorizonPages: 2,
   pageInputMode: "text",
   imageQuality: "low",
-  preferDoublePageSpread: true,
+  preferDoublePageSpread: false,
   showSubtitles: true,
+  highlightSource: true,
   pageTurnDelayMs: 500,
   prefetchNextPage: true,
   prefetchCount: 3,
@@ -75,6 +77,7 @@ export interface StorytellerBookMemory {
 export interface StorytellerPromptPreview {
   systemPrompt: string;
   userPrompt: string;
+  pageImages?: string[];
   imageCount: number;
   imageBytesApprox: number;
   estimatedInputChars: number;
@@ -88,6 +91,7 @@ export interface StorytellerCachedPage {
   pageLabel: string;
   script: string;
   speechSegments: string[];
+  sourceCues?: Array<StorySourceCue | null>;
   updatedSummary: string;
   cliffhangerNote?: string;
   sourceExcerpt: string;
@@ -123,6 +127,7 @@ export interface StorytellerNarrationResult {
   script: string;
   /** Sentence segments split for live subtitle sync & TTS playback */
   speechSegments: string[];
+  sourceCues?: Array<StorySourceCue | null>;
   /** Updated rolling memory after this page */
   updatedSummary: string;
   /** Short note describing any foreshadowing hook planted on this page */
@@ -134,3 +139,5 @@ export interface StorytellerNarrationResult {
   /** Whether this result came from persistent cache */
   fromCache?: boolean;
 }
+
+export type StorySourceCue = { text: string } | { top: number; bottom: number };

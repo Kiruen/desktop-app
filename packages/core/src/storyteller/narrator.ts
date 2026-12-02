@@ -1,8 +1,10 @@
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
-import { createChatModel } from "../ai/llm-provider";
+import { ollamaNarration } from "../ai/ollama";
+import { createChatModel, resolveActiveEndpoint } from "../ai/llm-provider";
 import type { AIConfig } from "../types";
 import { buildStorytellerPrompts } from "./prompt";
 import type {
+  StorySourceCue,
   StorytellerBookMemory,
   StorytellerNarrationResult,
   StorytellerPageSnapshot,
@@ -246,6 +248,31 @@ function estimateImageBytes(dataUrls?: string[]): number {
   return dataUrls.reduce((acc, url) => acc + Math.round((url.length * 3) / 4), 0);
 }
 
+export function narrationCues(raw: string, segments: string[], blocks: string[]): Array<StorySourceCue | null> {
+  const body = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").split("---SUMMARY---")[0];
+  const markers = [...body.matchAll(/\[(\d+|y\d{1,3}-\d{1,3})\]/g)];
+  const normalize = (text: string) => sanitizeSpokenScript(text).replace(/\s/g, "");
+  let cursor = 0;
+  const spoken = normalize(body);
+  const regions = markers.map(marker => {
+    const tag = marker[1];
+    let cue: StorySourceCue | null = null;
+    if (tag.startsWith("y")) {
+      const [top, bottom] = tag.slice(1).split("-").map(Number);
+      if (top >= 0 && bottom <= 100 && top < bottom) cue = { top, bottom };
+    } else if (blocks[Number(tag) - 1]) cue = { text: blocks[Number(tag) - 1] };
+    return { offset: normalize(body.slice(0, marker.index)).length, cue };
+  });
+  return segments.map(segment => {
+    const text = normalize(segment);
+    const index = spoken.indexOf(text, cursor);
+    if (index < 0) return null;
+    cursor = index + text.length;
+    return regions.filter(region => region.offset <= index).pop()?.cue ??
+      (!markers.length && blocks.length === 1 ? { text: blocks[0] } : null);
+  });
+}
+
 export interface GenerateStorytellerNarrationParams {
   aiConfig: AIConfig;
   bookTitle: string;
@@ -256,8 +283,9 @@ export interface GenerateStorytellerNarrationParams {
   /** Maximum request duration in ms before aborting with a clear timeout error */
   timeoutMs?: number;
   /** Called as soon as the first spoken sentence is ready during streaming */
-  onFirstSentence?: (firstSentence: string) => void;
+  onFirstSentence?: (firstSentence: string, cue?: StorySourceCue | null) => void;
   /** Called incrementally as the spoken script streams in */
+  onPrompt?: (preview: StorytellerPromptPreview) => void;
   onScriptStream?: (partialScript: string) => void;
 }
 
@@ -267,11 +295,14 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams) {
   const trimmedUpcoming = snapshot.upcomingText.trim().slice(0, MAX_UPCOMING_TEXT_CHARS);
   const hasPageImages = Boolean(snapshot.pageImages && snapshot.pageImages.length > 0);
 
-  const { systemPrompt, userPrompt } = buildStorytellerPrompts({
+  const sourceBlocks = trimmedCurrent.match(/[^。！？!?\n]+(?:[。！？!?]|$)|[^\n]+/g)
+    ?.flatMap(block => block.trim().split(/(?<=\.)\s+(?=[A-Z])/)).filter(Boolean) ?? [];
+  const numbered = sourceBlocks.map((block, i) => "[" + (i + 1) + "] " + block).join("\n");
+  const { systemPrompt, userPrompt: basePrompt } = buildStorytellerPrompts({
     bookTitle,
     chapterTitle: snapshot.chapterTitle,
     pageLabel: snapshot.pageLabel,
-    currentText: trimmedCurrent,
+    currentText: numbered,
     hasPageImages,
     upcomingText: trimmedUpcoming,
     runningSummary: memory?.runningSummary?.slice(0, MAX_SUMMARY_CHARS),
@@ -281,6 +312,9 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams) {
     settings,
   });
 
+  const userPrompt = basePrompt + (hasPageImages
+    ? "\n每句前标注画面中对应段落的纵向百分比，如[y12-18]。过渡或伏笔标[0]。"
+    : "\n每句前标来源编号，如[1]。过渡或伏笔标[0]。");
   const humanMessage = hasPageImages
     ? new HumanMessage({
         content: [
@@ -297,6 +331,7 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams) {
     systemPrompt,
     userPrompt,
     trimmedCurrent,
+    sourceBlocks,
     hasPageImages,
     messages: [new SystemMessage(systemPrompt), humanMessage],
   };
@@ -321,20 +356,32 @@ export async function generateStorytellerNarrationStream(
   } = params;
   const startedAt = performance.now();
   const prepared = buildPreparedRequest(params);
+  const promptPreview: StorytellerPromptPreview = {
+    systemPrompt: prepared.systemPrompt,
+    userPrompt: prepared.userPrompt,
+    imageCount: snapshot.pageImages?.length ?? 0,
+    imageBytesApprox: estimateImageBytes(snapshot.pageImages),
+    estimatedInputChars: prepared.systemPrompt.length + prepared.userPrompt.length,
+    durationMs: 0,
+    pageImages: snapshot.pageImages,
+    fromCache: false,
+  };
+  params.onPrompt?.(promptPreview);
   const linked = createLinkedAbortController(signal, timeoutMs);
 
   try {
-    const llm = await createChatModel(aiConfig, {
-      temperature: settings.persona === "mentor" ? 0.55 : 0.75,
-      maxTokens: 600,
-      streaming: true,
-    });
-
+    const { endpoint, model } = resolveActiveEndpoint(aiConfig);
+    const temperature = settings.persona === "mentor" ? 0.55 : 0.75;
+    const stream = endpoint.provider === "ollama" && !endpoint.useExactRequestUrl
+      ? ollamaNarration(endpoint, model, prepared.systemPrompt, prepared.userPrompt,
+          snapshot.pageImages, temperature, linked.signal)
+      : await (await createChatModel(aiConfig, {
+          temperature, deepThinking: false, maxTokens: 480, streaming: true,
+        })).stream(prepared.messages, { signal: linked.signal });
     let fullOutput = "";
-    let firstSentenceEmitted = false;
+    let firstSentence = "";
     let firstSentenceMs: number | undefined;
 
-    const stream = await llm.stream(prepared.messages, { signal: linked.signal });
     for await (const chunk of stream) {
       linked.bump();
       if (linked.signal.aborted) {
@@ -355,12 +402,12 @@ export async function generateStorytellerNarrationStream(
         onScriptStream?.(sanitized);
       }
 
-      if (!firstSentenceEmitted && sanitized) {
-        const sentenceMatch = sanitized.match(/^[\s\S]{10,}?[。！？!?；;\n]/);
+      if (!firstSentence && sanitized && !/^[{`]/.test(cleanVisible.trim())) {
+        const sentenceMatch = sanitized.match(/^[\s\S]*?(?:[。！？!?；;]|\.(?=\s|$)(?<!\d\.))/);
         if (sentenceMatch) {
-          firstSentenceEmitted = true;
+          firstSentence = sentenceMatch[0].trim();
           firstSentenceMs = Math.round(performance.now() - startedAt);
-          onFirstSentence?.(sentenceMatch[0].trim());
+          onFirstSentence?.(firstSentence, narrationCues(fullOutput, [firstSentence], prepared.sourceBlocks)[0]);
         }
       }
     }
@@ -371,29 +418,24 @@ export async function generateStorytellerNarrationStream(
       memory?.runningSummary ?? "",
       prepared.trimmedCurrent,
     );
-    const speechSegments = splitStorytellerSpeech(parsed.script);
+    const speechSegments = firstSentence && parsed.script.startsWith(firstSentence)
+      ? [firstSentence, ...splitStorytellerSpeech(parsed.script.slice(firstSentence.length))]
+      : splitStorytellerSpeech(parsed.script);
 
-    if (!firstSentenceEmitted && speechSegments[0]) {
+    if (!firstSentence && speechSegments[0]) {
       firstSentenceMs = durationMs;
-      onFirstSentence?.(speechSegments[0]);
+      onFirstSentence?.(speechSegments[0], narrationCues(fullOutput, speechSegments, prepared.sourceBlocks)[0]);
     }
 
-    const promptPreview: StorytellerPromptPreview = {
-      systemPrompt: prepared.systemPrompt,
-      userPrompt: prepared.userPrompt,
-      imageCount: snapshot.pageImages?.length ?? 0,
-      imageBytesApprox: estimateImageBytes(snapshot.pageImages),
-      estimatedInputChars: prepared.systemPrompt.length + prepared.userPrompt.length,
-      durationMs,
-      firstSentenceMs,
-      fromCache: false,
-    };
+    promptPreview.durationMs = durationMs;
+    promptPreview.firstSentenceMs = firstSentenceMs;
 
     return {
       pageKey: snapshot.pageKey,
       pageLabel: snapshot.pageLabel,
       script: parsed.script,
       speechSegments: speechSegments.length > 0 ? speechSegments : [parsed.script],
+      sourceCues: narrationCues(fullOutput, speechSegments, prepared.sourceBlocks),
       updatedSummary: parsed.updatedSummary,
       cliffhangerNote: parsed.cliffhangerNote,
       sourceExcerpt: prepared.trimmedCurrent.slice(0, 220),
@@ -418,46 +460,5 @@ export async function generateStorytellerNarrationStream(
 export async function generateStorytellerNarration(
   params: GenerateStorytellerNarrationParams,
 ): Promise<StorytellerNarrationResult> {
-  const { aiConfig, snapshot, memory, settings, signal } = params;
-  const startedAt = performance.now();
-  const prepared = buildPreparedRequest(params);
-
-  const llm = await createChatModel(aiConfig, {
-    temperature: settings.persona === "mentor" ? 0.55 : 0.75,
-    maxTokens: 600,
-    streaming: false,
-  });
-
-  const response = await llm.invoke(prepared.messages, signal ? { signal } : undefined);
-  const durationMs = Math.round(performance.now() - startedAt);
-
-  const rawOutput = extractMessageText(response.content);
-  const parsed = parseStorytellerResponse(
-    rawOutput,
-    memory?.runningSummary ?? "",
-    prepared.trimmedCurrent,
-  );
-  const speechSegments = splitStorytellerSpeech(parsed.script);
-
-  const promptPreview: StorytellerPromptPreview = {
-    systemPrompt: prepared.systemPrompt,
-    userPrompt: prepared.userPrompt,
-    imageCount: snapshot.pageImages?.length ?? 0,
-    imageBytesApprox: estimateImageBytes(snapshot.pageImages),
-    estimatedInputChars: prepared.systemPrompt.length + prepared.userPrompt.length,
-    durationMs,
-    fromCache: false,
-  };
-
-  return {
-    pageKey: snapshot.pageKey,
-    pageLabel: snapshot.pageLabel,
-    script: parsed.script,
-    speechSegments: speechSegments.length > 0 ? speechSegments : [parsed.script],
-    updatedSummary: parsed.updatedSummary,
-    cliffhangerNote: parsed.cliffhangerNote,
-    sourceExcerpt: prepared.trimmedCurrent.slice(0, 220),
-    promptPreview,
-    fromCache: false,
-  };
+  return generateStorytellerNarrationStream(params);
 }
