@@ -121,7 +121,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
     ) => {
       const url = new URL(request.url);
       if (url.origin !== new URL(aiBaseUrl).origin ||
-          !["/api/chat", "/api/ps", "/api/tags", "/api/generate"].includes(url.pathname)) {
+          !["/api/chat", "/api/ps", "/api/tags", "/api/generate", "/v1/chat/completions"].includes(url.pathname)) {
         throw new Error("Unexpected model URL " + url);
       }
       const controller = new AbortController();

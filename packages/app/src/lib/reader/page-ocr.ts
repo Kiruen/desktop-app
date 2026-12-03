@@ -149,6 +149,8 @@ export async function recognize(
     try {
       const model = await createChatModel(useSettingsStore.getState().aiConfig, {
         deepThinking: false,
+        // OCR needs a complete JSON array. Non-streaming also avoids remote token estimation.
+        streaming: false,
         maxTokens: 3500,
         temperature: 0,
       });
@@ -167,11 +169,16 @@ export async function recognize(
       raw = String(r.content);
       const rows: Array<Box & { bbox_2d?: number[]; text_content?: string }> =
         JSON.parse(raw.slice(raw.indexOf("["), raw.lastIndexOf("]") + 1));
-      boxes = rows.map(row => {
+      boxes = rows.map((row) => {
         if (!Array.isArray(row.bbox_2d)) return row;
         const [left, top, right, bottom] = row.bbox_2d;
-        return { text:row.text_content ?? row.text, x:left/1000, y:top/1000,
-          w:(right-left)/1000, h:(bottom-top)/1000 };
+        return {
+          text: row.text_content ?? row.text,
+          x: left / 1000,
+          y: top / 1000,
+          w: (right - left) / 1000,
+          h: (bottom - top) / 1000,
+        };
       });
     } catch (e) {
       failure = String(e);
