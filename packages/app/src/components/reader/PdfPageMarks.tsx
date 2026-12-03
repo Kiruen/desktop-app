@@ -1,22 +1,24 @@
+import {useOcrJobs,ocrKey} from "@/lib/reader/page-ocr";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { MarkKind, Point, PdfMark } from "@/lib/reader/pdf-edits";
 
 export function PdfPageMarks({
-  doc,
+  book,doc,
   index,
   tool,
   color,
   marks,
   add,
 }: {
-  doc: Document;
+  book:string;doc: Document;
   index: number;
   tool: MarkKind | null;
   color: string;
   marks: PdfMark[];
   add: (mark: PdfMark) => void;
 }) {
+  const lines=useOcrJobs(s=>s.jobs[ocrKey(book,index+1)]?.lines);
   const canvas = doc.querySelector("canvas");
   const [bounds, setBounds] = useState(() => canvas?.getBoundingClientRect());
   const [preview, setPreview] = useState<PdfMark | null>(null);
@@ -56,6 +58,8 @@ export function PdfPageMarks({
           <circle cx={a * 1000} cy={b * 1000} r="9" fill={m.color} stroke="#614510" />
         </g>
       );
+    if (m.kind === "ellipse") return <ellipse key={m.id} cx={x+w/2} cy={y+h/2} rx={w/2} ry={h/2} stroke={m.color} strokeWidth="2" fill="none"/>;
+    if (m.kind === "line") return <line key={m.id} x1={a*1000} x2={c*1000} y1={b*1000} y2={d*1000} stroke={m.color} strokeWidth="2"/>;
     if (m.kind === "ink")
       return (
         <polyline
@@ -102,7 +106,7 @@ export function PdfPageMarks({
         cursor: tool ? "crosshair" : "auto",
       }}
       onPointerDown={(e) => {
-        if (!tool || e.button !== 0) return;
+        if (!tool || !e.isPrimary || e.button !== 0) return;
         e.stopPropagation();
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -118,14 +122,14 @@ export function PdfPageMarks({
       }}
       onPointerMove={(e) => {
         const m = draft.current;
-        if (!m) return;
+        if (!m || !e.isPrimary) return;
         const p = point(e);
         draft.current = { ...m, points: m.kind === "ink" ? [...m.points, p] : [m.points[0], p] };
         setPreview(draft.current);
       }}
       onPointerUp={(e) => {
         const m = draft.current;
-        if (!m) return;
+        if (!m || !e.isPrimary) return;
         e.stopPropagation();
         draft.current = null;
         setPreview(null);
@@ -142,11 +146,13 @@ export function PdfPageMarks({
           points: m.kind === "note" ? [start] : m.kind === "ink" ? [...m.points, p] : [start, p],
         });
       }}
+      onLostPointerCapture={() => {draft.current=null;setPreview(null);}}
       onPointerCancel={() => {
         draft.current = null;
         setPreview(null);
       }}
     >
+      {lines?.map((r,i)=><text key={"ocr"+i} data-ocr-line="" x={r.x*1000} y={(r.y+r.h*.84)*1000} fontSize={r.h*1000} textLength={r.w*1000} lengthAdjust="spacingAndGlyphs" fill="transparent" style={{pointerEvents:tool?"none":"auto",userSelect:"text",cursor:"text"}}>{r.text}</text>)}
       {marks.filter((m) => m.page === index).map(shape)}
       {preview && shape(preview)}
     </svg>,

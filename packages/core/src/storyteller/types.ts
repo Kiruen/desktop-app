@@ -31,6 +31,7 @@ export type StorytellerPageInputMode = "text" | "smart" | "image";
 export type StorytellerImageQuality = "low" | "medium" | "high";
 
 export interface StorytellerSettings {
+  promptPresets?:Array<{id:string;name:string;text:string;enabled:boolean}>;
   listening: ListeningSettings;
   /** Narrator persona style */
   perspective: "original" | "third";
@@ -179,7 +180,7 @@ export function narrationCacheKey(bookId: string, settings: StorytellerSettings)
   const variant = listening.recall === 3 && listening.teaser === legacyTeaser && !listening.experiments.length ? [] : [listening];
   return JSON.stringify([bookId, settings.perspective, settings.persona,
     settings.persona === "custom" ? settings.customPersonaPrompt.trim() : "",
-    ...variant, settings.condensation, settings.narrationLanguage, settings.foreshadowing,
+    ...(settings.promptPresets??[]).filter(p=>p.enabled&&p.text.trim()).map(p=>p.text.trim()), ...variant, settings.condensation, settings.narrationLanguage, settings.foreshadowing,
     settings.foreshadowing === "off" ? 0 : settings.spoilerHorizonPages,
     settings.pageInputMode, settings.pageInputMode === "text" ? "" : settings.imageQuality]);
 }

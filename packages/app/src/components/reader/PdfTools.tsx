@@ -1,3 +1,4 @@
+import {ReaderAgent} from "./ReaderAgent";
 import { KnowledgeNotes } from "./KnowledgeNotes";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -16,6 +17,8 @@ const tools = [
   ["strike", "删除线", "Strikeout"],
   ["box", "矩形框", "Rectangle"],
   ["ink", "手绘", "Pen"],
+  ["ellipse","椭圆","Ellipse"],
+  ["line","直线","Line"],
   ["note", "便笺", "Sticky note"],
 ] as const;
 export function PdfTools({
@@ -46,7 +49,8 @@ export function PdfTools({
   const key = "pdf-annotations-v1:" + bookId;
   const [marks, setMarks] = useState<PdfMark[]>(() => {
     try {
-      return JSON.parse(localStorage.getItem(key) ?? "[]");
+      const saved=JSON.parse(localStorage.getItem(key) ?? "[]");
+        return Array.isArray(saved) ? saved.filter(m=>m && tools.some(([id])=>id===m.kind) && Array.isArray(m.points) && m.points.length>0 && m.points.every((p:unknown)=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite))) : [];
     } catch {
       return [];
     }
@@ -99,15 +103,14 @@ export function PdfTools({
       h.pages.push(page);
       h.index = h.pages.length - 1;
     }
+    let timer:ReturnType<typeof setTimeout>;
     const refresh = () => {
-      const next = viewer.current?.getPageDocuments() ?? [];
-      setDocs((prev) =>
-        prev.length === next.length && prev.every((v, i) => v.doc === next[i].doc) ? prev : next,
-      );
+      const next=viewer.current?.getPageDocuments()??[];
+      setDocs(prev=>prev.length===next.length && prev.every((v,i)=>v.doc===next[i].doc && v.index===next[i].index)?prev:next);
+      if(!next.some(v=>v.index===page-1))timer=setTimeout(refresh,300);
     };
     refresh();
-    const timer = setTimeout(refresh, 200);
-    return () => clearTimeout(timer);
+    return ()=>clearTimeout(timer);
   }, [viewer, page, total, zoom, spread, open]);
   useEffect(() => {
     const wheel = (event: WheelEvent) => {
@@ -213,6 +216,7 @@ export function PdfTools({
     }
   }
   const chosen = marks.find((item) => item.id === selected);
+  const skipJump=useRef(false);
   function jump() {
     const n = Number(entry);
     if (!/^\d+$/.test(entry) || n < 1 || n > total) {
@@ -270,6 +274,7 @@ export function PdfTools({
     <>
       {docs.map((item) => (
         <PdfPageMarks
+          book={bookId}
           key={item.index}
           {...item}
           tool={open ? tool : null}
@@ -535,15 +540,15 @@ export function PdfTools({
               onFocus={(e) => e.target.select()}
               className="w-10 bg-transparent text-center tabular-nums"
               onChange={(e) => setEntry(e.target.value)}
-              onBlur={jump}
+              onBlur={()=>{if(!skipJump.current)jump();skipJump.current=false;}}
               onKeyDown={(e) => {
                 if (e.key === "Enter") e.currentTarget.blur();
                 if (e.key === "Escape") {
-                  setEntry(String(page));
+                  skipJump.current=true;setEntry(String(page));e.currentTarget.blur();
                 }
               }}
             />
-            <span className="tabular-nums">/ {total || "—"}</span>
+            <span className="tabular-nums">/ {total || "—"}</span><ReaderAgent book={bookId} page={page} viewer={viewer}/>
             <button
               disabled={page >= total}
               aria-label={label("下一个物理页", "Next PDF page")}

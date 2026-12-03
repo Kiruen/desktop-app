@@ -15,6 +15,14 @@ import { buildStorytellerPrompts } from "../prompt";
 import { DEFAULT_STORYTELLER_SETTINGS, narrationCacheKey } from "../types";
 
 describe("storyteller prompt, cache & narrator", () => {
+  it("adds enabled reader instructions to the exact system request and versions their cached scripts",()=>{
+    const input={bookTitle:"Example",pageLabel:"1",currentText:"Example page"};
+    const preset={id:"style",name:"Short",text:"用简短问题收尾",enabled:true};
+    const settings={...DEFAULT_STORYTELLER_SETTINGS,promptPresets:[preset]};
+    expect(buildStorytellerPrompts({...input,settings}).systemPrompt).toContain(preset.text);
+    expect(narrationCacheKey("book",settings)).not.toBe(narrationCacheKey("book",DEFAULT_STORYTELLER_SETTINGS));
+    expect(narrationCacheKey("book",{...settings,promptPresets:[{...preset,enabled:false}]})).toBe(narrationCacheKey("book",DEFAULT_STORYTELLER_SETTINGS));
+  });
   it("shares scripts across display settings and keys only effective narration options", () => {
     const base = DEFAULT_STORYTELLER_SETTINGS;
     const scope = (settings: Partial<typeof base>) => narrationCacheKey("book", { ...base, ...settings });

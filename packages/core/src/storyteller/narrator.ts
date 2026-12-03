@@ -1,3 +1,4 @@
+import {logTurn} from "./history";
 import { listeningDue, listeningExperiments, normalizeListening, recallQuestion, referenceAsides, relatedEvidence } from "./listening";
 import { detailLevel } from "./types";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
@@ -407,6 +408,7 @@ export async function generateStorytellerNarrationStream(
     fromCache: false,
   };
   params.onPrompt?.(promptPreview);
+  let fullOutput = "", failure:string|undefined;
   const linked = createLinkedAbortController(signal, timeoutMs);
 
   try {
@@ -419,7 +421,7 @@ export async function generateStorytellerNarrationStream(
       : await (await createChatModel(aiConfig, {
           temperature, deepThinking: false, maxTokens: outputLimit, streaming: true,
         })).stream(prepared.messages, { signal: linked.signal });
-    let fullOutput = "";
+
     let firstSentence = "";
     let firstSentenceMs: number | undefined;
 
@@ -486,6 +488,7 @@ export async function generateStorytellerNarrationStream(
       fromCache: false,
     };
   } catch (err) {
+    failure=String(err);
     if (linked.didTimeout()) {
       throw new Error(
         `大模型响应超时（超过 ${Math.round((timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS) / 1000)} 秒），请检查本地模型是否运行正常或更换更轻量的模型。`,
@@ -494,6 +497,7 @@ export async function generateStorytellerNarrationStream(
     throw err;
   } finally {
     linked.cleanup();
+    void logTurn({at:Date.now(),book:params.bookTitle,page:snapshot.pageLabel,kind:"说书",model:aiConfig.activeModel||"",system:prepared.systemPrompt,input:prepared.userPrompt,output:fullOutput,ms:Math.round(performance.now()-startedAt),error:failure,images:snapshot.pageImages});
   }
 }
 

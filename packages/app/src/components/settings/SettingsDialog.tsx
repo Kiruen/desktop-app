@@ -1,3 +1,5 @@
+import {AgentSettings} from "./AgentSettings";
+import {OcrSettings} from "./OcrSettings";
 /**
  * SettingsDialog — main settings modal using shadcn Dialog
  */
@@ -23,6 +25,8 @@ const TAB_IDS = [
   "reading",
   "fonts",
   "ai",
+  "agent",
+  "ocr",
   "vectorModel",
   "tts",
   "translation",
@@ -31,6 +35,7 @@ const TAB_KEYS: Record<(typeof TAB_IDS)[number], string> = {
   general: "settings.general",
   reading: "settings.reading",
   fonts: "settings.fonts",
+  agent:"Agent", ocr:"OCR",
   ai: "settings.ai",
   vectorModel: "settings.vectorModel",
   tts: "settings.tts",
@@ -81,7 +86,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
             {settingsTab === "general" && <GeneralSettings />}
             {settingsTab === "reading" && <ReadSettingsPanel />}
             {settingsTab === "fonts" && <FontSettings />}
-            {settingsTab === "ai" && <AISettings />}
+            {settingsTab === "agent" && <AgentSettings />}{settingsTab === "ocr" && <OcrSettings />}{settingsTab === "ai" && <AISettings />}
             {settingsTab === "vectorModel" && <VectorModelSettings />}
             {settingsTab === "tts" && <TTSSettings />}
             {settingsTab === "translation" && <TranslationSettings />}

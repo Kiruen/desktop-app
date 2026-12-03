@@ -1,4 +1,4 @@
-export type MarkKind = "highlight" | "underline" | "strike" | "box" | "ink" | "note";
+export type MarkKind = "highlight" | "underline" | "strike" | "box" | "ellipse" | "line" | "ink" | "note";
 export type Point = [number, number];
 export interface PdfMark {
   id: string;
@@ -75,7 +75,7 @@ export async function editPdf(
       highlight: "Highlight",
       underline: "Underline",
       strike: "StrikeOut",
-      box: "Square",
+      box: "Square", ellipse: "Circle", line:"Line",
       ink: "Ink",
       note: "Text",
     }[mark.kind];
@@ -86,6 +86,7 @@ export async function editPdf(
       Rect: rect,
       C: color,
       F: 4,
+      ...(mark.kind === "line" ? { L: points.flat(), Border:[0,0,1.5] } : {}),
       NM: PDFHexString.fromText(mark.id),
       Contents: PDFHexString.fromText(mark.text),
       ...(mark.kind === "ink" ? { InkList: [points.flat()], Border: [0, 0, 1.5] } : {}),

@@ -658,7 +658,12 @@ export function AISettings() {
             <h2 className="text-sm font-medium text-foreground">{t("settings.ai_endpoints")}</h2>
             <p className="text-xs text-muted-foreground mt-0.5">{t("settings.ai_desc")}</p>
           </div>
-          <Button
+          <Button variant="outline" onClick={()=>{
+            const id="lan-137";
+            if(!aiConfig.endpoints.some(ep=>ep.id===id))addEndpoint({id,name:"137服务器",provider:"openai",apiKey:"",baseUrl:"http://192.168.0.137:18041/v1",useExactRequestUrl:false,models:["Qwen3.5-9B"],modelsFetched:false});
+            setActiveEndpoint(id);setActiveModel("Qwen3.5-9B");setExpandedId(id);
+          }}>137 · Qwen3.5-9B</Button>
+        <Button
             variant="outline"
             size="sm"
             className="h-7 text-xs gap-1"

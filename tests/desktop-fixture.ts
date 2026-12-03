@@ -140,6 +140,11 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
       } finally { liveRequests.delete(request.requestId); }
     });
   }
+  if (process.env.READER_TEST_OCR) await page.exposeFunction("__fixtureOcr", async (data:number[])=>{
+    const response=await fetch("http://127.0.0.1:5088/ocr",{method:"POST",headers:{"Content-Type":"application/json"},body:Buffer.from(data)});
+    if(!response.ok)throw Error("Live OCR "+response.status);
+    return response.text();
+  });
   await page.exposeFunction("__desktopFixtureInvoke", (
     command: string,
     args: CommandArgs | number[] = {},
@@ -150,6 +155,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
     const values = params.values ?? [];
 
     switch (command) {
+      case "reading_artifact": return "fixture-artifact";
       case "recognize_story_lines":
         return options.pdfPath && options.pdfPath === process.env.STORY_SCAN_PDF && process.env.STORY_OCR_RESULT
           ? JSON.parse(readFileSync(process.env.STORY_OCR_RESULT, "utf8")) : [];
@@ -284,6 +290,17 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
         async invoke(command: string, args: unknown = {}, options?: { headers?: HeadersInit }) {
           const headers = new Headers(options?.headers);
           const payload = args instanceof Uint8Array ? [...args] : args;
+          if (command==="plugin:http|fetch" && (window as any).__fixtureOcr) {
+            const cfg=(args as any).clientConfig;
+            if(cfg.url!=="http://127.0.0.1:5088/ocr")throw Error("Unexpected OCR destination");
+            (window as any).__fixtureOcrResponse=await (window as any).__fixtureOcr(cfg.data);return 91;
+          }
+          if(command==="plugin:http|fetch_send")return {status:200,statusText:"OK",url:"http://127.0.0.1:5088/ocr",headers:[],rid:92};
+          if(command==="plugin:http|fetch_read_body"){
+            const result=(window as any).__fixtureOcrResponse;(window as any).__fixtureOcrResponse="";
+            return result?[...new TextEncoder().encode(result),0]:[1];
+          }
+          if(command.startsWith("plugin:http|fetch_cancel"))return;
           if (command === "local_http_fetch") {
             const source = payload as { onEvent: { toJSON(): string }; [key: string]: unknown };
             const { onEvent, ...request } = source;

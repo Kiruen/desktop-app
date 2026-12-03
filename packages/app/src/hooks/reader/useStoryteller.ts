@@ -1,3 +1,4 @@
+import {useAgent} from "@/lib/reader/agent";
 import type { FoliateViewerHandle } from "@/components/reader/FoliateViewer";
 import type { StorytellerPhase } from "@/components/reader/StorytellerOverlay";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -244,12 +245,13 @@ export function useStoryteller({
             break;
           }
 
+          if(!useAgent.getState().images && currentSettings.pageInputMode==="image") break;
           const aheadSnapshot = await foliateRef.current?.getStorytellerPageSnapshot({
             recallPages: currentSettings.listening.recall ? 3 : 0,
             lookaheadPages: !currentSettings.listening.teaser || currentSettings.foreshadowing === "off" ? 0 : currentSettings.spoilerHorizonPages,
             spreadOffset: offset,
             sectionIndex: currentSnapshot.pageKey.startsWith("fixed:") ? sectionIndex : undefined,
-            pageInputMode: currentSettings.pageInputMode,
+            pageInputMode: useAgent.getState().images ? currentSettings.pageInputMode : "text",
             imageQuality: currentSettings.imageQuality,
           });
 

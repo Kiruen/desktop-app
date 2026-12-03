@@ -23,6 +23,8 @@ export type SettingsTab =
   | "general"
   | "reading"
   | "fonts"
+  | "agent"
+  | "ocr"
   | "ai"
   | "vectorModel"
   | "tts"

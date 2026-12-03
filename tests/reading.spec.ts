@@ -420,7 +420,7 @@ test("edits PDF pages, annotates a real canvas and exports a readable PDF copy",
     await frame.locator("canvas").first().evaluate(canvas=>canvas.dispatchEvent(new WheelEvent("wheel",{ctrlKey:true,deltaY:-120,bubbles:true,cancelable:true})));
     await expect(dock.getByRole("combobox",{name:"Zoom preset"})).not.toHaveValue("1");
     await dock.getByRole("combobox",{name:"Zoom preset"}).selectOption("1");
-    for(const kind of ["Highlight","Underline","Strikeout","Rectangle","Pen","Sticky note"]){
+    for(const kind of ["Highlight","Underline","Strikeout","Rectangle","Pen","Ellipse","Line","Sticky note"]){
       await btn(kind).click();
       const box=await surface.boundingBox();
       expect(box).toBeTruthy();
@@ -429,7 +429,7 @@ test("edits PDF pages, annotates a real canvas and exports a readable PDF copy",
     }
     await dock.getByRole("textbox",{name:"Annotation text"}).fill("Test note");
     await dock.getByRole("textbox",{name:"Annotation text"}).press("Tab");
-    await expect(dock.locator("select[aria-label='Find annotation'] option")).toHaveCount(7);
+    await expect(dock.locator("select[aria-label='Find annotation'] option")).toHaveCount(9);
     await btn("Delete annotation").click();await btn("Undo").click();await btn("Redo").click();await btn("Undo").click();
     await dock.getByText("Edit and export a PDF copy").click();
     await dock.getByLabel("Page order and range").fill("1,3-2,1");
@@ -441,10 +441,55 @@ test("edits PDF pages, annotates a real canvas and exports a readable PDF copy",
     const pdf=await PDFDocument.load(desktop.exportedPdf()!);
     expect(pdf.getPageCount()).toBe(4);expect(pdf.getTitle()).toBe("Reordered copy");
     expect(pdf.getPage(0).getRotation().angle).toBe(90);
-    expect(pdf.getPage(0).node.Annots()?.size()).toBe(6);
-    const annot=pdf.context.lookup(pdf.getPage(0).node.Annots()!.get(5)) as any;
+    expect(pdf.getPage(0).node.Annots()?.size()).toBe(8);
+    const annot=pdf.context.lookup(pdf.getPage(0).node.Annots()!.get(7)) as any;
     expect(annot.get(PDFName.of("Contents")).decodeText()).toBe("Test note");
     await dock.getByText("Knowledge notes (experimental)").click();
     await dock.getByLabel("Lookup term").fill("JVM");await btn("Local glossary").click();await expect(dock.getByText("JVM · 字节码")).toBeVisible();
   } finally {desktop.dispose();}
+});
+
+test("page edge clicks preserve location and a JavaScript example runs in the result window",async({page})=>{
+ const desktop=await installDesktopFixture(page);
+ try {
+   await uploadAndOpen(page);
+   const number=page.getByRole("textbox",{name:"Current PDF page"});
+   for(const fraction of [.05,.95]){
+     const surface=page.locator("foliate-view:visible").last();
+     await expect(surface).toBeVisible();
+     const bounds=(await surface.boundingBox())!;
+     await page.mouse.click(bounds.x+bounds.width*fraction,bounds.y+bounds.height*.45);
+     await page.waitForTimeout(350);
+     await expect(number).toHaveValue("1");
+   }
+   await page.getByRole("button",{name:"Agent",exact:true}).click();
+   await page.getByLabel("本页代码").fill("console.log(6*7)");
+   await page.getByRole("button",{name:"运行 JavaScript"}).click();
+   await expect(page.getByRole("log")).toHaveText("42");
+   await page.getByLabel("本页代码").fill("while(true){}");
+   await page.getByRole("button",{name:"运行 JavaScript"}).click();
+   await expect(page.getByRole("log")).toContainText(/interrupted|超时/i);
+ }finally{desktop.dispose();}
+});
+
+test("applies live OCR boxes to a scanned page and persists the layer across reopening",async({page})=>{
+ test.skip(!process.env.READER_TEST_OCR||!process.env.STORY_SCAN_PDF,"Requires local scan and 126 OCR");
+ test.setTimeout(90000);
+ const fixture=await installDesktopFixture(page,{pdfPath:process.env.STORY_SCAN_PDF});
+ try{
+ await page.addInitScript(()=>localStorage.setItem("background-ocr-options",JSON.stringify({state:{enabled:true,engine:"service",url:"http://127.0.0.1:5088/ocr",grid:2,absorb:true,delay:250},version:0})));
+ await page.goto("/");await page.getByRole("button",{name:"Import PDF",exact:true}).click();
+ await expect.poll(()=>fixture.books().length).toBe(1);const name=String(fixture.books()[0].title);
+ await page.getByText(name,{exact:true}).filter({visible:true}).first().click();
+ const count=async()=>{for(const f of page.frames()){const n=await f.locator("text[data-ocr-line]").count();if(n>0)return n;}return 0;};
+ await expect.poll(count,{timeout:60000}).toBeGreaterThan(8);
+ const boxes=await page.evaluate(async()=>{const db=await new Promise<IDBDatabase>(resolve=>{const r=indexedDB.open("pdf-page-ocr");r.onsuccess=()=>resolve(r.result);});return new Promise<any[]>(resolve=>{const r=db.transaction("pages").objectStore("pages").getAll();r.onsuccess=()=>{db.close();resolve(r.result);};});});
+ expect(boxes.some(j=>j.state==="done"&&j.lines.every((l:any)=>l.x>=0&&l.w>0&&l.y>=0&&l.h>0))).toBe(true);
+ await page.reload();
+ const current=page.getByRole("textbox",{name:"Current PDF page"});
+ const card=page.getByText(name,{exact:true}).filter({visible:true}).first();
+ await expect(current.or(card).first()).toBeVisible();if(!(await current.isVisible()))await card.click();
+
+ await expect.poll(count,{timeout:30000}).toBeGreaterThan(8);
+ }finally{fixture.dispose();}
 });

@@ -1,3 +1,4 @@
+import {useOcrJobs,ocrKey} from "@/lib/reader/page-ocr";
 import { invoke as invokeNative } from "@tauri-apps/api/core";
 import type { ScanRow, StorySourceCue } from "@app/core/storyteller";
 import { useBookShortcuts } from "@/hooks/reader/useBookShortcuts";
@@ -784,6 +785,8 @@ export interface FoliateViewerHandle {
   clearSearch: () => void;
   getView: () => FoliateView | null;
   /** Get visible text on the current page for TTS */
+  scanImage:(index:number)=>Promise<string|null>;
+  readAgentPage:(index:number)=>Promise<string>;
   getVisibleText: () => string;
   getVisibleTTSSegments: (alignCfi?: string | null) => Promise<TTSSegmentDetail[]>;
   getTTSSegmentContext: (
@@ -1157,12 +1160,12 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         if (!section?.createDocument) return "";
         try {
           const doc = await section.createDocument();
-          return normalizeTTSSegmentText(doc.body?.textContent);
+          return normalizeTTSSegmentText(doc.body?.textContent) || useOcrJobs.getState().jobs[ocrKey(bookKey,sectionIndex+1)]?.lines.map(l=>l.text).join("\n") || "";
         } catch {
           return "";
         }
       },
-      [bookDoc.sections],
+      [bookDoc.sections,bookKey],
     );
 
     const captureFixedPageAsDataUrl = useCallback(
@@ -2072,6 +2075,16 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           viewRef.current?.clearSearch();
         },
         getView: () => viewRef.current,
+        scanImage:async(index:number)=>{
+          const section=bookDoc.sections?.[index] as {createDocument?:()=>Promise<Document>;renderStoryImage?:(q:string)=>Promise<{ocrUrl?:string}>}|undefined;
+          if(!section?.renderStoryImage)throw Error("无法渲染扫描页");
+          if((await section.createDocument?.())?.body.textContent?.trim())return null;
+          return (await section.renderStoryImage("high")).ocrUrl??null;
+        },
+        readAgentPage:async(index:number)=>{
+          const doc=await bookDoc.sections?.[index]?.createDocument?.();
+          return doc?.body.textContent?.trim() || useOcrJobs.getState().jobs[ocrKey(bookKey,index+1)]?.lines.map(l=>l.text).join("\n") || "";
+        },
         getVisibleText: getVisibleTextFromRenderer,
         getVisibleTTSSegments,
         getTTSSegmentContext,

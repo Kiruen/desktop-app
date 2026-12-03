@@ -1,3 +1,5 @@
+import {PromptManagement} from "../settings/PromptManagement";
+import {StoryCache} from "./StoryCache";
 import { listeningExperiments } from "@app/core/storyteller";
 import { KnowledgeNotes } from "./KnowledgeNotes";
 import { DETAIL_LEVELS, narrationCacheKey } from "@app/core/storyteller";
@@ -223,16 +225,10 @@ export function StorytellerOverlay({
   return (
     <TooltipProvider delayDuration={250}>
       <div className="pointer-events-none absolute inset-2 bottom-10 z-[55]">
-      <div ref={panelRef} data-story-panel="" className={cn("absolute flex max-h-full max-w-full flex-col items-center gap-1.5",
-        settings.panelCollapsed ? "w-max" : "w-[min(48rem,100%)]")}
-        style={{ left: position.x * 100 + "%", top: position.y * 100 + "%",
-          transform: "translate(" + (-position.x * 100) + "%," + (-position.y * 100) + "%)",
-          opacity: settings.panelOpacity }}>
-        <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-border/60 bg-background/95 px-2 py-0.5 text-xs shadow">
-          <button type="button" aria-label={t("storyteller.movePanel")} title={t("storyteller.movePanel")}
-            className="touch-none cursor-grab rounded p-1 active:cursor-grabbing"
-            onPointerDown={event => {
-              if (event.button !== 0) return;
+      <div ref={panelRef} data-story-panel=""             onPointerDown={event => {
+              if (event.button !== 0 || !event.isPrimary) return;
+              const target = event.target as Element;
+              if (!target.closest("[data-panel-grip]") && (target.closest("button,input,select,textarea,[role=dialog],[data-radix-popper-content-wrapper]") || !target.closest("[data-drag-surface]"))) return;
               event.currentTarget.setPointerCapture(event.pointerId);
               drag.current = { clientX: event.clientX, clientY: event.clientY, position };
             }}
@@ -243,12 +239,20 @@ export function StorytellerOverlay({
               setDragPosition(null);
             }}
             onLostPointerCapture={() => { drag.current = null; setDragPosition(null); }}
+ className={cn("absolute flex max-h-full max-w-full flex-col items-center gap-1.5",
+        settings.panelCollapsed ? "w-max" : "w-[min(48rem,100%)]")}
+        style={{ left: position.x * 100 + "%", top: position.y * 100 + "%",
+          transform: "translate(" + (-position.x * 100) + "%," + (-position.y * 100) + "%)",
+          opacity: settings.panelOpacity }}>
+        <div data-drag-surface="" className="touch-none pointer-events-auto flex items-center gap-1 rounded-full border border-border/60 bg-background/95 px-2 py-0.5 text-xs shadow">
+          <button data-panel-grip="" type="button" aria-label={t("storyteller.movePanel")} title={t("storyteller.movePanel")}
+            className="touch-none cursor-grab rounded p-1 active:cursor-grabbing"
             onKeyDown={event => {
               const offset = { ArrowLeft: [-0.05,0], ArrowRight: [0.05,0], ArrowUp: [0,-0.05], ArrowDown: [0,0.05] }[event.key];
               if (offset) { event.preventDefault(); event.stopPropagation();
                 updateSettings({ panelPosition: { x: clamp(position.x + offset[0]), y: clamp(position.y + offset[1]) } }); }
             }}><GripHorizontal size={16} /></button>
-          {settings.panelCollapsed && <><span>{pageLabel}</span><Button size="icon" variant="ghost" className="h-7 w-7"
+          {settings.panelCollapsed && <><span>{pageLabel} · {statusText}</span><StoryCache book={bookId} hit={isCurrentFromCache}/><Button size="icon" variant="ghost" className="h-7 w-7"
             aria-label={t(isPlaying ? "storyteller.paused" : "storyteller.playing")} onClick={onPlayPause}>
             {isPlaying ? <Pause size={15}/> : <Play size={15}/>}</Button></>}
           <button className="rounded p-1" type="button" aria-expanded={!settings.panelCollapsed}
@@ -261,8 +265,8 @@ export function StorytellerOverlay({
         {!settings.panelCollapsed && <>
         {/* Live Storyteller Subtitle / Teleprompter Card */}
         {settings.showSubtitles && (
-          <div className="pointer-events-auto w-full max-w-3xl rounded-2xl border border-border/60 bg-background/92 px-4 py-2.5 shadow-lg backdrop-blur-md transition-all">
-            <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+          <div data-drag-surface="" className="pointer-events-auto w-full max-w-3xl rounded-2xl border border-border/60 bg-background/92 px-4 py-2.5 shadow-lg backdrop-blur-md transition-all">
+            <div data-drag-surface="" className="touch-none cursor-grab mb-1.5 flex items-center justify-between gap-2 text-[11px]">
               <div className="flex min-w-0 items-center gap-1.5">
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 font-medium text-amber-600 dark:text-amber-400">
                   <Sparkles className="h-3 w-3" />
@@ -273,11 +277,7 @@ export function StorytellerOverlay({
                     {pageLabel}
                   </span>
                 )}
-                {isCurrentFromCache && (
-                  <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                    {t("storyteller.fromCache")}
-                  </span>
-                )}
+                <StoryCache book={bookId} hit={isCurrentFromCache}/>
                 <span className="truncate text-muted-foreground">{statusText}</span>
                 {cliffhangerNote && (
                   <span
@@ -354,7 +354,7 @@ export function StorytellerOverlay({
         )}
 
         {/* Main Floating Control Dock */}
-        <div className="pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-2 rounded-full border border-border/70 bg-background/95 px-3 py-1.5 shadow-xl backdrop-blur-md">
+        <div data-drag-surface="" className="touch-none cursor-grab pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-2 rounded-full border border-border/70 bg-background/95 px-3 py-1.5 shadow-xl backdrop-blur-md">
           {/* Left: Storyteller badge + Memory & Cache popover + Prompt Inspector */}
           <div className="flex items-center gap-0.5">
             <div className="hidden items-center gap-1.5 pl-1 pr-1 sm:flex">
@@ -503,7 +503,7 @@ export function StorytellerOverlay({
                         </div>
                         <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border/50 bg-muted/40 p-2 text-[11px] leading-relaxed text-foreground/90">
                           {promptPreview.userPrompt}
-                        </pre>
+                        </pre><PromptManagement/> 
                       </div>
                     </>
                   )}

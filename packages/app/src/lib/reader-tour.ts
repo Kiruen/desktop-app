@@ -32,18 +32,6 @@ export function startReaderTour() {
     },
     steps: [
       {
-        element: "#reader-zone-prev",
-        popover: {
-          title: i18n.t("readerTour.prevPage.title", "Previous Page"),
-          description: i18n.t(
-            "readerTour.prevPage.desc",
-            "Click or tap the left area to go to the previous page.",
-          ),
-          side: "right",
-          align: "center",
-        },
-      },
-      {
         element: "#reader-zone-toolbar",
         popover: {
           title: i18n.t("readerTour.toolbar.title", "Toggle Toolbar"),
@@ -52,18 +40,6 @@ export function startReaderTour() {
             "Click or tap the center area to show/hide the toolbar. You can also hover at the top/bottom edge.",
           ),
           side: "bottom",
-          align: "center",
-        },
-      },
-      {
-        element: "#reader-zone-next",
-        popover: {
-          title: i18n.t("readerTour.nextPage.title", "Next Page"),
-          description: i18n.t(
-            "readerTour.nextPage.desc",
-            "Click or tap the right area to go to the next page.",
-          ),
-          side: "left",
           align: "center",
         },
       },
