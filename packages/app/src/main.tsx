@@ -8,6 +8,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./styles/globals.css";
+import "./styles/mobile.css";
 import { setEmbeddingWorkerFactory, setStreamingFetch } from "@app/core/ai";
 import { onLibraryChanged } from "@app/core/events/library-events";
 import {

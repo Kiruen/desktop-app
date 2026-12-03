@@ -44,4 +44,4 @@ export {
   type FallbackTextSegment,
 } from "./fallback-content-service";
 
-export { ollamaRequest, type RunningOllamaModel } from "./ollama";
+export { NARRATION_CONTEXT, ollamaRequest, type RunningOllamaModel } from "./ollama";

@@ -1,4 +1,6 @@
+import { toast } from "sonner";
 import {PromptManagement} from "../settings/PromptManagement";
+import {StoryGuide} from "./StoryGuide";
 import {StoryCache} from "./StoryCache";
 import { listeningExperiments } from "@app/core/storyteller";
 import { KnowledgeNotes } from "./KnowledgeNotes";
@@ -42,6 +44,7 @@ import {
 } from "@app/core/tts";
 import { cn } from "@app/core/utils";
 import {
+  Copy, StepBack, StepForward,
   GripHorizontal,
   BookOpenText,
   Brain,
@@ -92,6 +95,7 @@ export interface StorytellerOverlayProps {
   onPlayPause: () => void | Promise<void>;
   onPrevPage: () => void | Promise<void>;
   onNextPage: () => void | Promise<void>;
+  seekSentence: (index:number)=>void;
   onReplayPage: () => void | Promise<void>;
   onClearPageCache: () => void;
   onClearAllCache: () => void;
@@ -117,7 +121,7 @@ export function StorytellerOverlay({
   onPlayPause,
   onPrevPage,
   onNextPage,
-  onReplayPage,
+  onReplayPage, seekSentence,
   onClearPageCache,
   onClearAllCache,
   onClearMemory,
@@ -134,6 +138,7 @@ export function StorytellerOverlay({
     (s) => Object.keys(s.cachedPagesByBook[scope] ?? {}).length,
   );
 
+  const activeSentence = useTTSStore((s) => s.activeSentence);
   const ttsConfig = useTTSStore((s) => s.config);
   const updateTTSConfig = useTTSStore((s) => s.updateConfig);
 
@@ -153,6 +158,8 @@ export function StorytellerOverlay({
       y: clamp(from.position.y + (clientY - from.clientY) / Math.max(1, parent.clientHeight - panel.offsetHeight)),
     };
   };
+  const { i18n:subtitleLocale }=useTranslation();
+  const zh=subtitleLocale.language.startsWith("zh");
   const [subtitlesExpanded, setSubtitlesExpanded] = useState(false);
   const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([]);
   const activeSentenceRef = useRef<HTMLSpanElement | null>(null);
@@ -203,6 +210,9 @@ export function StorytellerOverlay({
           ? t("storyteller.personaMentor")
           : t("storyteller.personaCustom");
 
+  const miniSubtitle = settings.showSubtitles && (phase === "playing" || phase === "paused")
+    ? activeSentence : undefined;
+
   const physical = pageLabel.match(/^(\d+)\s*\/\s*(\d+)$/);
   const statusText =
     phase === "preparing"
@@ -228,7 +238,7 @@ export function StorytellerOverlay({
       <div ref={panelRef} data-story-panel=""             onPointerDown={event => {
               if (event.button !== 0 || !event.isPrimary) return;
               const target = event.target as Element;
-              if (!target.closest("[data-panel-grip]") && (target.closest("button,input,select,textarea,[role=dialog],[data-radix-popper-content-wrapper]") || !target.closest("[data-drag-surface]"))) return;
+              if (!target.closest("[data-panel-grip]") && (target.closest("[data-subtitle-text],button,input,select,textarea,[role=dialog],[data-radix-popper-content-wrapper]") || !target.closest("[data-drag-surface]"))) return;
               event.currentTarget.setPointerCapture(event.pointerId);
               drag.current = { clientX: event.clientX, clientY: event.clientY, position };
             }}
@@ -240,11 +250,12 @@ export function StorytellerOverlay({
             }}
             onLostPointerCapture={() => { drag.current = null; setDragPosition(null); }}
  className={cn("absolute flex max-h-full max-w-full flex-col items-center gap-1.5",
-        settings.panelCollapsed ? "w-max" : "w-[min(48rem,100%)]")}
+        settings.panelCollapsed ? (miniSubtitle ? "w-[min(27rem,100%)]" : "w-max") : "w-[min(48rem,100%)]")}
         style={{ left: position.x * 100 + "%", top: position.y * 100 + "%",
           transform: "translate(" + (-position.x * 100) + "%," + (-position.y * 100) + "%)",
           opacity: settings.panelOpacity }}>
-        <div data-drag-surface="" className="touch-none pointer-events-auto flex items-center gap-1 rounded-full border border-border/60 bg-background/95 px-2 py-0.5 text-xs shadow">
+        <div data-drag-surface="" className={cn("touch-none pointer-events-auto border border-border/60 bg-background/95 px-2 py-0.5 text-xs shadow", miniSubtitle ? "w-full rounded-2xl" : "rounded-full")}>
+          <div className="flex items-center justify-center gap-1">
           <button data-panel-grip="" type="button" aria-label={t("storyteller.movePanel")} title={t("storyteller.movePanel")}
             className="touch-none cursor-grab rounded p-1 active:cursor-grabbing"
             onKeyDown={event => {
@@ -252,6 +263,7 @@ export function StorytellerOverlay({
               if (offset) { event.preventDefault(); event.stopPropagation();
                 updateSettings({ panelPosition: { x: clamp(position.x + offset[0]), y: clamp(position.y + offset[1]) } }); }
             }}><GripHorizontal size={16} /></button>
+          <StoryGuide zh={zh}/>
           {settings.panelCollapsed && <><span>{pageLabel} · {statusText}</span><StoryCache book={bookId} hit={isCurrentFromCache}/><Button size="icon" variant="ghost" className="h-7 w-7"
             aria-label={t(isPlaying ? "storyteller.paused" : "storyteller.playing")} onClick={onPlayPause}>
             {isPlaying ? <Pause size={15}/> : <Play size={15}/>}</Button></>}
@@ -261,6 +273,13 @@ export function StorytellerOverlay({
             onClick={() => updateSettings({ panelCollapsed: !settings.panelCollapsed })}>
             {settings.panelCollapsed ? <ChevronDown size={15}/> : <ChevronUp size={15}/>}
           </button>
+          </div>
+          {settings.panelCollapsed && miniSubtitle && (
+            <p data-subtitle-text="" data-mini-subtitle="" style={{userSelect:"text",touchAction:"auto"}} title={miniSubtitle}
+              className="line-clamp-2 break-words px-2 pb-1.5 text-center text-[13px] leading-snug text-foreground">
+              {miniSubtitle}
+            </p>
+          )}
         </div>
         {!settings.panelCollapsed && <>
         {/* Live Storyteller Subtitle / Teleprompter Card */}
@@ -329,6 +348,7 @@ export function StorytellerOverlay({
                   const isPast = idx < safeChunkIndex && (isPlaying || phase === "paused");
                   return (
                     <span
+                      data-subtitle-text="" style={{userSelect:"text",cursor:"text"}}
                       key={`${idx}-${sentence.slice(0, 16)}`}
                       ref={isActive ? activeSentenceRef : undefined}
                       className={cn(
@@ -438,7 +458,7 @@ export function StorytellerOverlay({
               <PopoverContent
                 align="start"
                 side="top"
-                className="z-[80] max-h-[70vh] w-[420px] overflow-y-auto p-3.5"
+                className="z-[80] max-h-[min(70vh,var(--radix-popover-content-available-height))] w-[min(420px,var(--radix-popover-content-available-width))] overflow-y-auto p-3.5"
               >
                 <div className="space-y-3">
                   <div className="flex items-center justify-between border-b border-border/50 pb-2">
@@ -512,8 +532,16 @@ export function StorytellerOverlay({
             </Popover>
           </div>
 
+          <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full" title={zh?"复制本页字幕":"Copy page subtitles"} disabled={!speechSegments.length} onClick={async()=>{
+            try {await navigator.clipboard.writeText(speechSegments.join("\n"));toast.success(zh?"已复制本页字幕":"Subtitles copied");}
+            catch(error){toast.error(String(error));}
+          }}><Copy size={15}/></Button>
           {/* Center: Transport Controls */}
           <div className="flex items-center gap-1">
+            {([[-1,zh?"上一句":"Previous sentence",StepBack],[1,zh?"下一句":"Next sentence",StepForward]] as const).map(([delta,label,Icon])=><Button
+              key={delta} variant="ghost" size="icon" className="h-8 w-8 rounded-full" title={label} aria-label={label}
+              disabled={!speechSegments.length || currentChunkIndex+delta<0 || currentChunkIndex+delta>=speechSegments.length}
+              onClick={()=>seekSentence(currentChunkIndex+delta)}><Icon size={15}/></Button>)}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -944,8 +972,7 @@ function StorytellerSettingsPanel({
           ))}
         </div>
 
-        {settings.pageInputMode !== "text" && (
-          <div className="space-y-1.5 pt-1">
+        <div className="space-y-1.5 pt-1">
             <div className="text-[11px] text-muted-foreground">{t("storyteller.imageQuality")}</div>
             <div className="grid grid-cols-3 gap-1">
               {qualityOptions.map((opt) => (
@@ -960,8 +987,7 @@ function StorytellerSettingsPanel({
                 </Button>
               ))}
             </div>
-          </div>
-        )}
+        </div>
       </div>
 
       {/* Condensation */}
@@ -1011,9 +1037,9 @@ function StorytellerSettingsPanel({
               </span>
             </div>
             <Slider
-              min={1}
-              max={5}
-              step={1}
+              min={10}
+              max={400}
+              step={10}
               value={[settings.spoilerHorizonPages]}
               onValueChange={([val]) => {
                 if (typeof val === "number") onUpdate({ spoilerHorizonPages: val });

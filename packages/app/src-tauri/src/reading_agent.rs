@@ -24,7 +24,7 @@ fn project(root: &Path, book: &str) -> Result<PathBuf, String> {
 fn save(dir: &Path, page: u32, kind: &str, content: &str) -> Result<PathBuf, String> {
     let ext = match kind {
         "code" => "txt",
-        "excerpt" | "note" | "quiz" | "outline" | "glossary" => "md",
+        "excerpt" | "note" | "quiz" | "outline" | "glossary" | "explain" | "trace" => "md",
         "output" => "log",
         _ => return Err("Unknown artifact type".into()),
     };

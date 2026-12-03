@@ -8,7 +8,7 @@ vi.mock("./edge-tts", () => ({
   fetchEdgeTTSAudio: vi.fn(async () => new ArrayBuffer(8)),
 }));
 
-const { EdgeTTSPlayer } = await import("./tts-players");
+const { EdgeTTSPlayer, BrowserTTSPlayer } = await import("./tts-players");
 
 // 每次 decodeAudioData 调用都把 resolver 收集起来，便于手动控制某个 run 的解码完成时机。
 let decodeResolvers: Array<(buf: unknown) => void>;
@@ -188,5 +188,51 @@ describe("EdgeTTSPlayer — per-run runId isolation (#372 reentrancy slice)", ()
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError.mock.calls[0]?.[0]?.message).toContain("403 Forbidden");
     expect(onEnd).not.toHaveBeenCalled();
+  });
+});
+
+describe("system voice navigation", () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it("restarts the current utterance after a long pause", () => {
+    vi.useFakeTimers();
+    const queue: SpeechSynthesisUtterance[]=[];
+    const synth={speaking:true,getVoices:()=>[],pause:vi.fn(),resume:vi.fn(),cancel:vi.fn(),speak:(u:SpeechSynthesisUtterance)=>queue.push(u)};
+    vi.stubGlobal("window",{speechSynthesis:synth});
+    vi.stubGlobal("SpeechSynthesisUtterance",class {constructor(public text:string){}});
+    const player=new BrowserTTSPlayer();
+    player.speak(["sentence one","sentence two"],cfg);
+    queue[0].onstart?.(new Event("start") as SpeechSynthesisEvent);
+    player.pause(); vi.advanceTimersByTime(31_000); synth.speaking=false;
+    player.resume(); vi.advanceTimersByTime(100);
+    expect(queue.map(u=>u.text)).toEqual(["sentence one","sentence one"]);
+    player.stop();
+  });
+
+  it("ignores old errors and starts the current page again after a silent submission", () => {
+    vi.useFakeTimers();
+    const queue: SpeechSynthesisUtterance[] = [];
+    vi.stubGlobal("window", { speechSynthesis: {
+      getVoices: () => [], cancel: vi.fn(), speak: (u: SpeechSynthesisUtterance) => queue.push(u),
+    } });
+    vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(public text: string) {} });
+    const player = new BrowserTTSPlayer();
+    const progress = vi.fn(), error = vi.fn();
+    player.onChunkChange = progress;
+    player.onError = error;
+    player.speak(["old"], cfg);
+    player.speak(["new"], cfg);
+    const start = new Event("start") as SpeechSynthesisEvent;
+    queue[0].onstart?.(start);
+    queue[0].onerror?.({ error: "synthesis-failed" } as SpeechSynthesisErrorEvent);
+    expect(progress).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(2500);
+    expect(queue.map(u => u.text)).toEqual(["old", "new", "new"]);
+    queue[2].onstart?.(start);
+    vi.advanceTimersByTime(5000);
+    expect(progress).toHaveBeenCalledOnce();
+    expect(queue).toHaveLength(3);
+    player.stop();
   });
 });

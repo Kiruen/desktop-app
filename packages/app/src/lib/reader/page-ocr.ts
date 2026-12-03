@@ -2,7 +2,7 @@ import { logTurn } from "@app/core/storyteller";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { fetch as nativeFetch } from "@tauri-apps/plugin-http";
-import { createChatModel } from "@app/core/ai";
+import { createChatModel, NARRATION_CONTEXT, ollamaRequest, resolveActiveEndpoint } from "@app/core/ai";
 import { useSettingsStore } from "@/stores/settings-store";
 export interface Box {
   text: string;
@@ -147,26 +147,25 @@ export async function recognize(
     const instruction =
       "Transcribe each visible line verbatim. Output only a JSON array of {text,x,y,w,h}. Use normalized 0–1 page coordinates from top left.";
     try {
-      const model = await createChatModel(useSettingsStore.getState().aiConfig, {
-        deepThinking: false,
-        // OCR needs a complete JSON array. Non-streaming also avoids remote token estimation.
-        streaming: false,
-        maxTokens: 3500,
-        temperature: 0,
-      });
-      const r = await model.invoke(
-        [
-          {
-            role: "user",
-            content: [
-              { type: "text", text: instruction },
-              { type: "image_url", image_url: { url: image } },
-            ],
-          },
-        ],
-        { signal },
-      );
-      raw = String(r.content);
+      const config = useSettingsStore.getState().aiConfig;
+      const { endpoint, model: modelName } = resolveActiveEndpoint(config);
+      if (endpoint.provider === "ollama" && !endpoint.useExactRequestUrl) {
+        const response = await ollamaRequest(endpoint, "chat", {
+          model: modelName, stream: false, think: false, keep_alive: -1,
+          options: { num_ctx: NARRATION_CONTEXT, num_predict: 3500, temperature: 0 },
+          messages: [{ role: "user", content: instruction, images: [image.slice(image.indexOf(",") + 1)] }],
+        }, signal);
+        raw = (await response.json()).message.content;
+      } else {
+        const model = await createChatModel(config, {
+          deepThinking: false, streaming: false, maxTokens: 3500, temperature: 0,
+        });
+        const result = await model.invoke([{ role: "user", content: [
+          { type: "text", text: instruction },
+          { type: "image_url", image_url: { url: image } },
+        ] }], { signal });
+        raw = String(result.content);
+      }
       const rows: Array<Box & { bbox_2d?: number[]; text_content?: string }> =
         JSON.parse(raw.slice(raw.indexOf("["), raw.lastIndexOf("]") + 1));
       boxes = rows.map((row) => {

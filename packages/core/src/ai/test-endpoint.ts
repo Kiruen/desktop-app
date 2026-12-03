@@ -1,4 +1,4 @@
-import { ollamaRequest } from "./ollama";
+import { NARRATION_CONTEXT, ollamaRequest } from "./ollama";
 import type { AIEndpoint } from "../types";
 import { getDefaultBaseUrl, providerRequiresApiKey } from "../utils";
 import { logAIEndpointDebug, summarizeDebugText } from "./request-debug";
@@ -476,7 +476,7 @@ export async function testAIEndpoint(
       } else {
         const response = await ollamaRequest(endpoint, "chat", {
           model, messages: [{ role: "user", content: "Reply OK." }], stream: false,
-          think: false, options: { num_ctx: 4096, num_predict: 4, temperature: 0 },
+          think: false, options: { num_ctx: NARRATION_CONTEXT, num_predict: 4, temperature: 0 },
         }, AbortSignal.timeout(120000));
         const result = await response.json();
         if (!result.done || !result.message) throw new Error("Ollama returned an incomplete reply");

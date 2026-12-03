@@ -76,7 +76,7 @@ export const DEFAULT_STORYTELLER_SETTINGS: StorytellerSettings = {
   customPersonaPrompt: "",
   condensation: "balanced",
   foreshadowing: "occasional",
-  spoilerHorizonPages: 2,
+  spoilerHorizonPages: 100,
   pageInputMode: "text",
   imageQuality: "low",
   preferDoublePageSpread: false,
@@ -118,6 +118,7 @@ export interface StorytellerCachedPage {
   pageLabel: string;
   script: string;
   speechSegments: string[];
+  references?: Array<{sentence:number; page:number; text:string; kind:"recall"|"teaser"}>;
   sourceCues?: Array<StorySourceCue | null>;
   updatedSummary: string;
   cliffhangerNote?: string;
@@ -138,9 +139,11 @@ export interface StorytellerPageSnapshot {
   /** Optional base64 image data URLs for scanned/image-only or screenshot-mode PDF pages */
   scanRegions?: ScanRow[][];
   scanText?: string[];
+  unassignedLines?: string[];
   pageImages?: string[];
   /** Optional peek-ahead text from subsequent pages for foreshadowing */
   previousPages?: PageEvidence[];
+  nearbyReferences?: Array<{ narratedPage:number; sourcePage:number }>;
   upcomingText: string;
   /** Whether the reader is currently on the last page/spread of the book */
   isLastPage: boolean;
@@ -157,6 +160,7 @@ export interface StorytellerNarrationResult {
   script: string;
   /** Sentence segments split for live subtitle sync & TTS playback */
   speechSegments: string[];
+  references?: Array<{sentence:number; page:number; text:string; kind:"recall"|"teaser"}>;
   sourceCues?: Array<StorySourceCue | null>;
   /** Updated rolling memory after this page */
   updatedSummary: string;
@@ -178,9 +182,9 @@ export function narrationCacheKey(bookId: string, settings: StorytellerSettings)
   const listening = normalizeListening(settings.listening);
   const legacyTeaser = settings.foreshadowing === "off" ? 0 : settings.foreshadowing === "every-page" ? 7 : 3;
   const variant = listening.recall === 3 && listening.teaser === legacyTeaser && !listening.experiments.length ? [] : [listening];
-  return JSON.stringify([bookId, settings.perspective, settings.persona,
+  return JSON.stringify([bookId, "full-page-v4", settings.perspective, settings.persona,
     settings.persona === "custom" ? settings.customPersonaPrompt.trim() : "",
     ...(settings.promptPresets??[]).filter(p=>p.enabled&&p.text.trim()).map(p=>p.text.trim()), ...variant, settings.condensation, settings.narrationLanguage, settings.foreshadowing,
     settings.foreshadowing === "off" ? 0 : settings.spoilerHorizonPages,
-    settings.pageInputMode, settings.pageInputMode === "text" ? "" : settings.imageQuality]);
+    settings.pageInputMode, settings.imageQuality]);
 }

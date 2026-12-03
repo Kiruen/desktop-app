@@ -254,6 +254,9 @@ export function createDefaultTTSProfiles(config: Partial<TTSConfig> = {}): TTSPr
       format: config.openaiTtsFormat ?? DEFAULT_TTS_CONFIG.openaiTtsFormat,
       stylePrompt: config.openaiTtsStylePrompt ?? DEFAULT_XIAOMI_STYLE_PROMPT,
     },
+    { id: "lan-kokoro", name: "Kokoro · GPU (137)", provider: "openai-compatible",
+      baseUrl: "http://192.168.0.137:8880/v1", endpoint: "audio-speech", apiKey: "",
+      model: "kokoro-v1.1-zh", voice: "zf_001", format: "wav" },
   ];
 }
 

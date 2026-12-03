@@ -1,5 +1,8 @@
 {
   "reader": {
+    "underline": "Underline",
+    "strike": "Strikeout",
+    "shortcuts": "Shortcuts",
     "untitled": "Untitled",
     "loadingBook": "Loading book...",
     "failedToLoad": "Failed to load book",
@@ -65,6 +68,8 @@
     "goBackToPreviousLocation": "Go back to previous location",
     "pinToolbar": "Pin toolbar",
     "unpinToolbar": "Unpin toolbar",
+    "fitPage": "Fit whole page",
+    "fitWidth": "Fit width",
     "pdfZoom": "PDF zoom",
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",

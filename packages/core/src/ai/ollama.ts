@@ -2,6 +2,8 @@ import type { AIEndpoint } from "../types";
 import { buildProviderModelsUrl } from "../utils/api";
 import { getEndpointFetch } from "./llm-provider";
 
+export const NARRATION_CONTEXT = 8192;
+
 export interface RunningOllamaModel {
   name: string;
   size: number;
@@ -26,9 +28,13 @@ export async function ollamaRequest(endpoint: AIEndpoint, route: "ps" | "chat" |
 
 export async function* ollamaNarration(endpoint: AIEndpoint, model: string, system: string,
   prompt: string, images: string[] | undefined, temperature: number, signal: AbortSignal, outputLimit = 480) {
+  // UTF-8 bytes bound the text token count even for code, unusual scripts and dense tables.
+  const textBytes = new TextEncoder().encode(system + prompt).length;
+  const required = textBytes + (images?.length ?? 0) * 3072 + outputLimit + 128;
+  const context = Math.max(NARRATION_CONTEXT, 2 ** Math.ceil(Math.log2(required)));
   const response = await ollamaRequest(endpoint, "chat", {
     model, stream: true, think: false, keep_alive: -1,
-    options: { temperature, num_ctx: 4096, num_predict: outputLimit },
+    options: { temperature, num_ctx: context, num_predict: outputLimit },
     messages: [{ role: "system", content: system }, { role: "user", content: prompt,
       ...(images?.length ? { images: images.map(image => image.slice(image.indexOf(",") + 1)) } : {}) }],
   }, signal);

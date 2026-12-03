@@ -10,6 +10,7 @@ import { useLibraryStore } from "@/stores/library-store";
 import { useReaderStore } from "@/stores/reader-store";
 import { BookOpen, Home, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 
 const NO_DRAG_STYLE = { WebkitAppRegion: "no-drag" } as Record<string, string>;
 
@@ -26,13 +27,12 @@ const NO_DRAG_STYLE = { WebkitAppRegion: "no-drag" } as Record<string, string>;
 const MAC_TRAFFIC_LIGHTS_INSET = 80;
 
 function usePlatformInfo() {
-  const [info, setInfo] = useState({ isTauri: false, isMac: false, isWinOrLinux: false });
+  const [info, setInfo] = useState({ desktopWindow: false, isMac: false });
   useEffect(() => {
     const ua = navigator.userAgent.toLowerCase();
     setInfo({
-      isTauri: "__TAURI_INTERNALS__" in window,
-      isMac: ua.includes("mac"),
-      isWinOrLinux: !ua.includes("mac"),
+      desktopWindow: "__TAURI_INTERNALS__" in window && !/android|iphone|ipad|ipod/.test(ua),
+      isMac: ua.includes("mac") && !/iphone|ipad|ipod/.test(ua),
     });
   }, []);
   return info;
@@ -61,7 +61,8 @@ export function TabBar() {
   const { tabs, activeTabId, setActiveTab, removeTab } = useAppStore();
   const removeReaderTab = useReaderStore((s) => s.removeTab);
   const books = useLibraryStore((s) => s.books);
-  const { isMac, isTauri } = usePlatformInfo();
+  const { isMac, desktopWindow } = usePlatformInfo();
+  const { t } = useTranslation();
   const isFullscreen = useIsFullscreen();
   const headerRef = useRef<HTMLDivElement | null>(null);
 
@@ -94,6 +95,7 @@ export function TabBar() {
           className="flex items-center justify-center rounded-md p-1 text-neutral-500 transition-colors hover:bg-neutral-200/60 hover:text-neutral-800"
           style={NO_DRAG_STYLE}
           data-no-window-drag
+          aria-label={t("sidebar.library")}
           onClick={() => setActiveTab("home")}
         >
           <Home className="h-[18px] w-[18px]" />
@@ -116,7 +118,7 @@ export function TabBar() {
       </div>
 
       {/* Desktop: custom window controls on right; macOS keeps native traffic lights only */}
-      {isTauri && <DesktopWindowControls headerRef={headerRef} />}
+      {desktopWindow && <DesktopWindowControls headerRef={headerRef} />}
     </div>
   );
 }

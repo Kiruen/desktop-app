@@ -123,6 +123,7 @@ export function usePagination({
 
       switch (data.type) {
         case "iframe-wheel":
+          if (data.ctrlKey || data.metaKey) return;
           if (viewRef.current?.renderer?.scrolled) return;
           handleWheel(data.deltaY, data.deltaX);
           break;
@@ -138,6 +139,7 @@ export function usePagination({
     if (!container) return;
 
     const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey || e.defaultPrevented) return;
       if (viewRef.current?.renderer?.scrolled) return;
       e.preventDefault();
       handleWheel(e.deltaY, e.deltaX);

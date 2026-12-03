@@ -24,7 +24,7 @@ export interface StorytellerPromptInput {
 function getPersonaInstruction(persona: StorytellerPersona, customPrompt: string): string {
   switch (persona) {
     case "bedtime":
-      return "你是温柔有耐心的睡前伴读者，像家长陪孩子翻书讲故事，语气温馨自然有画面感。";
+      return "你是睡前伴读者，像家长陪孩子翻书，温柔地讲出画面。";
     case "storyteller":
       return "你是生动传神的说书人，边翻大书边讲，有节奏起伏和画面感。";
     case "mentor":
@@ -43,13 +43,14 @@ function getForeshadowingInstruction(
   horizonPages: number,
   hasUpcomingText: boolean,
 ): string {
-  if (mode === "off" || !hasUpcomingText) {
-    return "伏笔：只讲本页与前文，不提后续内容。";
+  if (mode === "off") return "只讲本页，不提后续内容。";
+  if (!hasUpcomingText) {
+    return "伏笔：讲清本页，只有额外给出后文依据时才可埋线。";
   }
   if (mode === "every-page") {
-    return `伏笔：参考后${horizonPages}页，在末尾用1句隐晦卖关子勾起好奇，勿剧透结局。`;
+    return `伏笔：后${horizonPages}页有具体解答才留问。`;
   }
-  return `伏笔：若后${horizonPages}页有明显转折或悬念，可顺带卖个关子（勿剧透），平淡则自然收尾。`;
+  return `后${horizonPages}页有实质转折才留伏笔。`;
 }
 
 function getLanguageInstruction(lang: StorytellerNarrationLanguage): string {
@@ -76,7 +77,7 @@ export function buildStorytellerPrompts(input: StorytellerPromptInput): {
   const systemPrompt = [
     getPersonaInstruction(input.settings.persona, input.settings.customPersonaPrompt),
     ...(input.settings.perspective === "third" ? [
-      "全篇用第三人称间接叙述。你在给听众讲别人的经历，不能扮演书里的人；把原文的我、我们、我的分别落实到姓名、群体或身份。每个推断交代是谁推断，保留不确定性。不要编造所见、心理、对话。",
+      "全篇用第三人称间接叙述。你在给听众讲别人的经历，不能扮演书里的人；把原文的我、我们、我的分别落实到姓名、群体或身份。每个推断交代是谁推断，保留不确定性。人物性别不明确时沿用姓名、身份或“作者”，勿凭名字猜他或她。不要编造所见、心理、对话。",
       "转述示范：原文「我叫阿宁。我猜船晚点了。」讲成「阿宁猜想，那艘船也许晚点了。」技术事实直接说明。",
     ] : []),
     getCondensationInstruction(input.settings.condensation),
@@ -87,7 +88,7 @@ export function buildStorytellerPrompts(input: StorytellerPromptInput): {
     ),
     getLanguageInstruction(input.settings.narrationLanguage),
     ...(input.settings.promptPresets??[]).filter(p=>p.enabled&&p.text.trim()).map(p=>"读者风格偏好："+p.text.trim()),
-    "规则：1)首句短，直接讲本页具体内容，禁用Markdown/括号动作/页码套话；2)忠实原文，说明书按事实讲，省略写作自评；无文字页简短过渡；3)正文结束后另起一行输出：",
+    "规则：1)先通读全页，包括页末和图表中独有的名称、数值与注记；首句用一句短话点出具体事实，禁用Markdown/括号动作/页码套话；2)忠实原文，说明书按事实讲，省略写作自评；无文字页简短过渡；3)正文结束后另起一行输出：",
     "---SUMMARY---",
     "40字内更新前情记忆",
     "---HOOK---",

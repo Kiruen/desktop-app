@@ -41,76 +41,65 @@ export interface PageEvidence {
   page: number;
   text: string;
 }
-export function relatedEvidence(current: string, candidates: PageEvidence[]) {
-  const tokenize = (value: string) => {
-    const tokens = new Set<string>();
-    for (const [word] of value.toLowerCase().matchAll(/[a-z][a-z0-9_-]{2,}|[\u3400-\u9fff]{2,}/g)) {
-      if (/^[a-z]/.test(word)) {
-        if (!["the", "that", "with", "and", "for", "this", "from"].includes(word)) tokens.add(word);
-      } else for (let i = 0; i < word.length - 1; i++) tokens.add(word.slice(i, i + 2));
+// Compare individual passages. Scattered words on a multi-topic page cannot establish a link.
+const generalWords = /人工智能|机器学习|说到这里|我们知道|与此同时|换句话说|在这样的|事实上|这时候|的问题|的时候|这件事|这一点/g;
+function anchors(value: string) {
+  const tokens = new Set<string>();
+  const normalized = value.toLowerCase().replace(generalWords, " ");
+  for (const [word] of normalized.matchAll(/[a-z][a-z0-9_-]{2,}|[\u3400-\u9fff]{3,}/gu)) {
+    if (/^[a-z]/.test(word)) {
+      if (!/^(that|with|this|from|were|have|they|their|there|which|when|then|the|and|for|into|what|these|about)$/.test(word)) tokens.add(word);
+    } else {
+      for (let i = 0; i + 2 < word.length; i++) tokens.add(word.slice(i, i + 3));
     }
-    return tokens;
-  };
-  const topic = tokenize(current);
-  let best: PageEvidence | undefined,
-    score = 1;
-  for (const item of candidates) {
-    for (const sentence of item.text.split(/[。！？!?\n]|(?<=\.)\s+/)) {
-      const line = sentence.trim();
-      if (line.length < 4 || line.length > 200) continue;
-      const matches = [...tokenize(line)].filter((t) => topic.has(t)).length;
-      if (matches > score) {
-        score = matches;
-        best = { page: item.page, text: line.slice(0, 140) };
+  }
+  return tokens;
+}
+function sentences(text: string) {
+  return text.split(/[。！？!?\n]|(?<=\.)\s+/u).map(s => s.trim()).filter(Boolean);
+}
+export function eligibleEvidence(page:number, candidates:PageEvidence[], history: Array<{narratedPage:number;sourcePage:number}> = []) {
+  if (history.some(ref => Math.abs(page-ref.narratedPage) <= 2 && page !== ref.narratedPage)) return [];
+  const used = new Set(history.filter(ref => Math.abs(page-ref.narratedPage) <= 30 && page !== ref.narratedPage).map(ref => ref.sourcePage));
+  return candidates.filter(ref => !used.has(ref.page));
+}
+export function relatedEvidence(current: string, candidates: PageEvidence[]) {
+  const passages = sentences(current).map(anchors);
+  let best: (PageEvidence & { anchor: string }) | undefined;
+  const originals = sentences(current);
+  let bestScore = 0;
+  for (const candidate of candidates) {
+    for (const line of sentences(candidate.text)) {
+      if (!readableEvidence(line) || line.length < 4 || line.length > 200) continue;
+      const words = [...anchors(line)];
+      for (let i = 0; i < passages.length; i++) {
+        const shared = words.filter(word => passages[i].has(word)).length;
+        if (shared < 2) continue;
+        const score = shared / Math.sqrt(words.length * passages[i].size);
+        if (score >= 0.11 && score > bestScore) {
+          bestScore = score;
+          best = { page: candidate.page, text: line, anchor: originals[i] };
+        }
       }
     }
   }
   return best;
 }
+export function markedReference(raw:string, segments:string[], marker:"R"|"T", evidence?:PageEvidence) {
+  if (!evidence) return [];
+  const spoken = raw.split("---SUMMARY---")[0];
+  const index = spoken.indexOf("["+marker+"]");
+  if (index < 0) return [];
+  const strip = (s:string) => s.replace(/\[[^\]]*\]/g,"").replace(/[^\p{L}\p{N}]/gu,"").toLowerCase();
+  const after = strip(spoken.slice(index+3));
+  const sentence = segments.findIndex(s => strip(s).length >= 3 && after.startsWith(strip(s)));
+  if (sentence < 0 || !relatedEvidence(segments[sentence],[evidence])) return [];
+  return [{ sentence, page:evidence.page, text:evidence.text, kind:marker==="R"?"recall" as const:"teaser" as const }];
+}
 
-// An aside is spoken after the current-page segments and has no highlight on this page.
-export function referenceAsides(
-  recall: PageEvidence | undefined,
-  teaser: PageEvidence | undefined,
-  chinese: boolean,
-) {
-  const asides: string[] = [];
-  if (recall && recall.text.length <= 75) {
-    asides.push(
-      chinese
-        ? `还记得第${recall.page}页那句话吗？“${recall.text}。”`
-        : `Remember the passage on page ${recall.page}: “${recall.text}”.`,
-    );
-  }
-  if (teaser) {
-    const task = teaser.text.match(
-      /^(?:实验|练习|实践|动手操作|Lab|Exercise)\s*[：:]\s*(.{3,58})$/i,
-    )?.[1];
-    // Transform a stated possibility into a question, without promising an exercise.
-    const possibility = teaser.text.match(/^(.{2,18}?)(?:也可以|可以|能够|能)(.{2,24})$/);
-    const subject = teaser.text.match(/^([^，,：:。！？!?]{3,30})[：:]/)?.[1];
-    if (task)
-      asides.push(
-        chinese
-          ? `等到第${teaser.page}页，就轮到你动手了：${task}。`
-          : `On page ${teaser.page}, you get to try this: ${task}.`,
-      );
-    else if (chinese && possibility)
-      asides.push(`${possibility[1]}还能${possibility[2]}吗？这个问题留到第${teaser.page}页。`);
-    else if (subject)
-      asides.push(
-        chinese
-          ? `那${subject}又是怎么回事？翻到第${teaser.page}页时再说。`
-          : `What about ${subject}? We will return to it on page ${teaser.page}.`,
-      );
-    else
-      asides.push(
-        chinese
-          ? `先记住这一点，第${teaser.page}页还会谈到它。`
-          : `This idea comes up again on page ${teaser.page}.`,
-      );
-  }
-  return asides;
+/** Ignore broken ToUnicode glyphs when choosing verbatim passages. */
+export function readableEvidence(text:string) {
+  return Boolean(text.trim()) && !/[\uFFFD\u25A0\u25A1\u25AF\uE000-\uF8FF\x00-\x08]/u.test(text);
 }
 
 export function recallQuestion(text:string,chinese:boolean) {

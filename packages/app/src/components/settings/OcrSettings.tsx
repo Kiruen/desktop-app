@@ -3,9 +3,10 @@ export function OcrSettings() {
   const s = useOcrOptions(),
     { jobs, status } = useOcrJobs();
   return (
-    <section className="space-y-3">
-      <h2>后台 OCR</h2>
-      <label className="block">
+    <section className="reader-preferences">
+      <header><h2>后台 OCR</h2><p>识别扫描书页，保留每行文字在页面上的位置。</p></header>
+      <div className="preference-card">
+      <label className="preference-row">
         <input
           type="checkbox"
           checked={s.enabled}
@@ -13,18 +14,18 @@ export function OcrSettings() {
         />{" "}
         连续处理打开的 PDF 中的扫描页
       </label>
-      <select
+      <label className="preference-row">识别引擎<select
         aria-label="识别引擎"
         value={s.engine}
         onChange={(e) => s.set({ engine: e.target.value as "service" | "llm" })}
       >
         <option value="service">126 · 纯 OCR</option>
         <option value="llm">当前视觉语言模型</option>
-      </select>
-      <label className="block">
+      </select></label>
+      <label className="preference-row">
         服务地址 <input value={s.url} onChange={(e) => s.set({ url: e.target.value })} />
       </label>
-      <label className="block">
+      <label className="preference-row">
         网格大小{" "}
         <input
           type="number"
@@ -34,7 +35,7 @@ export function OcrSettings() {
           onChange={(e) => s.set({ grid: Math.max(1, Math.min(8, +e.target.value)) })}
         />
       </label>
-      <label className="block">
+      <label className="preference-row">
         <input
           type="checkbox"
           checked={s.absorb}
@@ -42,7 +43,7 @@ export function OcrSettings() {
         />{" "}
         合并相邻识别框
       </label>
-      <label className="block">
+      <label className="preference-row">
         页间隔（毫秒）{" "}
         <input
           type="number"
@@ -52,6 +53,7 @@ export function OcrSettings() {
           onChange={(e) => s.set({ delay: Math.max(250, Math.min(60000, +e.target.value)) })}
         />
       </label>
+      </div>
       <p role="status">{status || "等待书页"}</p>
       {Object.entries(jobs)
         .filter(([, j]) => j.state !== "text")

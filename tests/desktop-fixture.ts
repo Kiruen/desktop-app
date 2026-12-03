@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Page } from "@playwright/test";
-import { makePdf } from "./pdf-fixture";
+import { makePdf, secondPage, thirdPage } from "./pdf-fixture";
 
 const root = "/app-data";
 const fixturePath = "/fixtures/sample.pdf";
@@ -25,7 +25,7 @@ interface CommandArgs {
   url?: string;
 }
 
-export async function installDesktopFixture(page: Page, options: { storyteller?: boolean; live?: boolean; inputMode?: "image" | "smart" | "text"; prefetch?: boolean; double?: boolean; pdfPath?: string; personaPrompt?: string } = {}) {
+export async function installDesktopFixture(page: Page, options: { storyteller?: boolean; live?: boolean; inputMode?: "image" | "smart" | "text"; prefetch?: boolean; double?: boolean; pdfPath?: string; personaPrompt?: string; gpuSpeech?: boolean } = {}) {
   const files = new Map<string, Buffer>([[fixturePath, options.pdfPath ? readFileSync(options.pdfPath) : makePdf()]]);
   const directories = new Set<string>(["/", root, "/fixtures"]);
   const databases = new Map<string, DatabaseSync>();
@@ -79,6 +79,26 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
     })));
   }
 
+  if(options.gpuSpeech) {
+    files.set(root+"/app-store/tts.json",Buffer.from(JSON.stringify({config:{
+      engine:"openai-compatible",activeProfileId:"lan-kokoro",rate:1,
+    }})));
+    await page.exposeFunction("__fixtureGpu",async (data:number[])=>{
+      const response=await fetch("http://192.168.0.137:8880/v1/audio/speech",{
+        method:"POST",headers:{"content-type":"application/json"},body:Buffer.from(data),
+      });
+      if(!response.ok) throw Error("GPU speech "+response.status);
+      return Buffer.from(await response.arrayBuffer()).toString("base64");
+    });
+    await page.addInitScript(()=>{
+      (window as any).__gpuPlayback=[];
+      const start=AudioBufferSourceNode.prototype.start;
+      AudioBufferSourceNode.prototype.start=function(...args){
+        if(this.buffer) (window as any).__gpuPlayback.push([this.buffer.duration,this.buffer.sampleRate]);
+        start.apply(this,args);
+      };
+    });
+  }
   const read = (name: string) => {
     const buffer = files.get(name);
     if (!buffer) throw new Error("Fixture file does not exist: " + name);
@@ -155,6 +175,16 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
     const values = params.values ?? [];
 
     switch (command) {
+      case "reading_codex": {
+        const prompt=String((params as {prompt?:string}).prompt ?? "");
+        if (prompt.includes("规划有价值")) {
+          if(prompt.includes("clockmaker")) return JSON.stringify({reason:"The key drives the story",steps:[
+            {action:"excerpt",evidence:"silver key",reason:"Keep the clue"},
+            {action:"folder",evidence:"fictional evidence",reason:"invalid action"}]});
+          return JSON.stringify({reason:"No further context necessary",steps:[]});
+        }
+        return "Grounded note";
+      }
       case "reading_artifact": return "fixture-artifact";
       case "recognize_story_lines":
         return options.pdfPath && options.pdfPath === process.env.STORY_SCAN_PDF && process.env.STORY_OCR_RESULT
@@ -222,7 +252,10 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
         if (url.origin !== aiBaseUrl || url.pathname !== "/v1/chat/completions") {
           throw new Error("Unexpected fixture model request: " + url);
         }
-        storyRequests.push(JSON.parse(Buffer.from(params.body ?? []).toString("utf8")));
+        const body = JSON.parse(Buffer.from(params.body ?? []).toString("utf8"));
+        storyRequests.push(body);
+        const source = JSON.stringify(body.messages.at(-1)?.content);
+        const narration = source.includes(thirdPage) ? thirdPage : source.includes(secondPage) ? secondPage : spokenStory;
         const chunk = (delta: Record<string, string>, reason: string | null) =>
           "data: " + JSON.stringify({
             id: "fixture-completion",
@@ -232,7 +265,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
           }) + "\n\n";
         return {
           status: 200,
-          body: chunk({ content: spokenStory + "\n" }, null) +
+          body: chunk({ content: narration + "\n" }, null) +
             chunk({ content: "---SUMMARY---\n" + summary + "\n---HOOK---\nThe lock is nearby." }, null) +
             chunk({}, "stop") + "data: [DONE]\n\n",
         };
@@ -290,6 +323,17 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
         async invoke(command: string, args: unknown = {}, options?: { headers?: HeadersInit }) {
           const headers = new Headers(options?.headers);
           const payload = args instanceof Uint8Array ? [...args] : args;
+          const gpu = window as any;
+          if(command==="plugin:http|fetch" && gpu.__fixtureGpu && (payload as any).clientConfig.url==="http://192.168.0.137:8880/v1/audio/speech"){
+            const rid=(gpu.__gpuRid ?? 1000)+1; gpu.__gpuRid=rid;
+            (gpu.__gpuResults ??= {})[rid]=await gpu.__fixtureGpu((payload as any).clientConfig.data);
+            return rid;
+          }
+          if(command==="plugin:http|fetch_send" && (payload as any).rid>=1000)return {status:200,statusText:"OK",url:"http://192.168.0.137:8880/v1/audio/speech",headers:[["content-type","audio/wav"]],rid:(payload as any).rid};
+          if(command==="plugin:http|fetch_read_body" && (payload as any).rid>=1000){
+            const b64=gpu.__gpuResults[(payload as any).rid];delete gpu.__gpuResults[(payload as any).rid];
+            return b64 ? [...Uint8Array.from(atob(b64),c=>c.charCodeAt(0)),0] : [1];
+          }
           if (command==="plugin:http|fetch" && (window as any).__fixtureOcr) {
             const cfg=(args as any).clientConfig;
             if(cfg.url!=="http://127.0.0.1:5088/ocr")throw Error("Unexpected OCR destination");
@@ -346,10 +390,11 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
     Object.assign(speech, {
       getVoices: () => [],
       speak(utterance: SpeechSynthesisUtterance) {
-        utterances.push(utterance.text);
         current = utterance;
         setTimeout(() => {
-          if (current === utterance) utterance.dispatchEvent(new SpeechSynthesisEvent("start", { utterance }));
+          if (current !== utterance) return;
+          utterances.push(utterance.text);
+          utterance.dispatchEvent(new SpeechSynthesisEvent("start", { utterance }));
         }, 0);
       },
       cancel() {

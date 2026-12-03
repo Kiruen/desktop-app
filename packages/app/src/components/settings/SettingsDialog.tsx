@@ -1,3 +1,4 @@
+import { ShortcutSettings } from "./ShortcutSettings";
 import {AgentSettings} from "./AgentSettings";
 import {OcrSettings} from "./OcrSettings";
 /**
@@ -23,6 +24,7 @@ interface SettingsDialogProps {
 const TAB_IDS = [
   "general",
   "reading",
+  "shortcuts",
   "fonts",
   "ai",
   "agent",
@@ -34,6 +36,7 @@ const TAB_IDS = [
 const TAB_KEYS: Record<(typeof TAB_IDS)[number], string> = {
   general: "settings.general",
   reading: "settings.reading",
+  shortcuts: "reader.shortcuts",
   fonts: "settings.fonts",
   agent:"Agent", ocr:"OCR",
   ai: "settings.ai",
@@ -53,20 +56,21 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="flex min-h-[80vh] max-h-[80vh] w-[800px] max-w-[800px] flex-col overflow-hidden p-0">
+      <DialogContent className="settings-dialog flex min-h-[80vh] max-h-[80vh] w-[min(960px,96vw)] max-w-[96vw] flex-col overflow-hidden p-0">
         {/* Header */}
         <div className="flex-shrink-0 border-b border-border px-4 py-3.5">
           <DialogTitle className="text-base font-semibold">{t("settings.title")}</DialogTitle>
           <p className="mt-0.5 text-xs text-muted-foreground/60">{t("settings.realtimeHint")}</p>
         </div>
 
-        <div className="flex min-h-0 flex-1">
+        <div className="settings-layout flex min-h-0 flex-1">
           {/* Sidebar */}
-          <div className="w-48 flex-shrink-0 overflow-y-auto border-r border-border p-2.5">
+          <div className="settings-sections w-28 sm:w-40 md:w-48 flex-shrink-0 overflow-y-auto border-r border-border p-2.5">
             <nav className="space-y-0.5">
               {TAB_IDS.map((id) => (
                 <button
                   key={id}
+                  aria-pressed={settingsTab === id}
                   className={cn(
                     "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors",
                     settingsTab === id
@@ -85,6 +89,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
           <div className="min-w-0 flex-1 overflow-y-auto">
             {settingsTab === "general" && <GeneralSettings />}
             {settingsTab === "reading" && <ReadSettingsPanel />}
+            {settingsTab === "shortcuts" && <ShortcutSettings />}
             {settingsTab === "fonts" && <FontSettings />}
             {settingsTab === "agent" && <AgentSettings />}{settingsTab === "ocr" && <OcrSettings />}{settingsTab === "ai" && <AISettings />}
             {settingsTab === "vectorModel" && <VectorModelSettings />}

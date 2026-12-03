@@ -165,7 +165,7 @@
     "promptStatsCached": "输入 {{chars}} 字 · 来自本地缓存（原推理 {{totalMs}}ms）",
     "promptEmpty": "开始讲述本页后，可在此查看完整提示词与耗时统计。",
     "pageInputMode": "书页内容读取方式",
-    "inputModeText": "纯文字(默认)",
+    "inputModeText": "文字优先（图表随页提交）",
     "inputModeSmart": "智能识图",
     "inputModeImage": "PDF截图",
     "imageQuality": "截图压缩质量",

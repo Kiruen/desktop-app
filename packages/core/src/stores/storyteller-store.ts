@@ -48,7 +48,7 @@ function normalizeSettings(raw?: Partial<StorytellerSettings>): StorytellerSetti
       x: Math.max(0, Math.min(1, merged.panelPosition?.x ?? 0.5)),
       y: Math.max(0, Math.min(1, merged.panelPosition?.y ?? 1)),
     },
-    spoilerHorizonPages: Math.max(1, Math.min(5, Math.round(merged.spoilerHorizonPages || 2))),
+    spoilerHorizonPages: merged.spoilerHorizonPages < 10 ? 100 : Math.max(10,Math.min(400,Math.round(merged.spoilerHorizonPages || 100))),
     pageTurnDelayMs: Math.max(0, Math.min(3000, Math.round(merged.pageTurnDelayMs ?? 500))),
     prefetchCount: Math.max(1, Math.min(5, Math.round(merged.prefetchCount || 3))),
   };

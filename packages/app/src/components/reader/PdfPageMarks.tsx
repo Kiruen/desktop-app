@@ -19,7 +19,7 @@ export function PdfPageMarks({
   add: (mark: PdfMark) => void;
 }) {
   const lines=useOcrJobs(s=>s.jobs[ocrKey(book,index+1)]?.lines);
-  const canvas = doc.querySelector("canvas");
+  const canvas = doc.querySelector("#canvas");
   const [bounds, setBounds] = useState(() => canvas?.getBoundingClientRect());
   const [preview, setPreview] = useState<PdfMark | null>(null);
   const draft = useRef<PdfMark | null>(null);
@@ -44,7 +44,11 @@ export function PdfPageMarks({
       clamp((event.clientY - box.top) / box.height),
     ];
   };
-  const shape = (m: PdfMark) => {
+  const shape = (m: PdfMark): React.ReactNode => {
+    if (m.boxes?.length) return <g key={m.id} data-text-annotation={m.kind}>
+      <title>{m.text}</title>
+      {m.boxes.map(([x, y, right, bottom], i) => shape({ ...m, id: m.id + "-" + i, boxes: undefined, points: [[x,y],[right,bottom]] }))}
+    </g>;
     const [a, b] = m.points[0],
       [c, d] = m.points[m.points.length - 1];
     const x = Math.min(a, c) * 1000,

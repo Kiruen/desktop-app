@@ -1,0 +1,80 @@
+.library-nav-toggle {
+  display: none;
+}
+
+@media (max-width: 640px), (max-height: 500px) and (pointer: coarse) {
+  .app-shell {
+    height: 100dvh;
+    width: 100%;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  .app-shell > [data-tab-bar] {
+    position: relative;
+    z-index: 40;
+    flex: none;
+    transform: none;
+    translate: none;
+  }
+
+  [data-tab-bar] > div,
+  [data-tab-bar] button[aria-label] {
+    min-height: 44px;
+  }
+
+  .home-tab-spacer { display: none; }
+  .library-layout { flex-direction: column; }
+  .library-sidebar { width: 100%; height: auto; }
+
+  .library-nav-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding-inline: 1rem;
+    min-height: 44px;
+    text-align: start;
+    color: var(--color-muted-foreground);
+  }
+
+  .library-sidebar[data-expanded="true"] .library-nav-toggle > svg:last-child { transform: rotate(180deg); }
+  .library-sidebar[data-expanded="false"] #library-navigation { display: none; }
+  #library-navigation { max-height: min(44dvh, 19rem); overflow-y: auto; }
+  #library-navigation nav { flex: 1 0 auto; }
+  #library-navigation button { min-height: 36px; }
+
+  .library-actions {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0.75rem;
+  }
+
+  .library-actions button { min-height: 40px; }
+  #tour-book-list { padding-inline: 0.75rem; }
+  #tour-book-list > .grid { grid-template-columns: repeat(auto-fill, minmax(min(8.5rem, 100%), 1fr)); }
+
+  .settings-dialog {
+    width: calc(100% - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-width: 100%;
+    height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    min-height: 0;
+    max-height: 100dvh;
+    top: env(safe-area-inset-top);
+    left: env(safe-area-inset-left);
+    transform: none;
+    translate: none;
+    gap: 0;
+    border-radius: 0;
+  }
+
+  .settings-layout { flex-direction: column; }
+  .settings-sections {
+    width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: 0;
+    border-bottom: 1px solid var(--color-border);
+    padding: 0.25rem 0.5rem;
+  }
+  .settings-sections nav { display: flex; gap: 0.25rem; }
+  .settings-sections button { width: auto; flex: none; min-height: 44px; white-space: nowrap; margin: 0; }
+}

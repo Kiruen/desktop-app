@@ -336,7 +336,7 @@ export function HomePage() {
         </div>
       )}
       {/* Header */}
-      <div className="flex shrink-0 items-center justify-between px-6 pt-5 pb-2">
+      <div className="library-actions flex shrink-0 items-center justify-between px-6 pt-5 pb-2">
         {selectionMode ? (
           <>
             <div className="flex items-center gap-2">

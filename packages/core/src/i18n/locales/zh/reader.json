@@ -1,5 +1,8 @@
 {
   "reader": {
+    "underline": "下划线",
+    "strike": "删除线",
+    "shortcuts": "快捷键",
     "untitled": "无标题",
     "loadingBook": "正在加载书籍...",
     "failedToLoad": "加载书籍失败",
@@ -65,6 +68,8 @@
     "goBackToPreviousLocation": "返回上一位置",
     "pinToolbar": "固定工具栏",
     "unpinToolbar": "取消固定工具栏",
+    "fitPage": "适合整页",
+    "fitWidth": "适合宽度",
     "pdfZoom": "PDF 缩放",
     "zoomIn": "放大",
     "zoomOut": "缩小",

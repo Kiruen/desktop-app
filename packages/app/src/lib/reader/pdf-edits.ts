@@ -1,11 +1,39 @@
 export type MarkKind = "highlight" | "underline" | "strike" | "box" | "ellipse" | "line" | "ink" | "note";
 export type Point = [number, number];
+export type LineBox = [number, number, number, number];
+export interface PdfTextSelection { page: number; boxes: LineBox[]; text: string }
+
+export function pdfTextSelection(range: Range, page: number, text: string): PdfTextSelection | undefined {
+  const doc = range.startContainer.ownerDocument;
+  const area = doc?.querySelector("canvas")?.getBoundingClientRect();
+  if (!doc || !area?.width || !area.height || !text.trim()) return;
+  const ancestor = range.commonAncestorContainer;
+  const walker = doc.createTreeWalker(ancestor, NodeFilter.SHOW_TEXT);
+  const boxes: LineBox[] = [];
+  const limit = (n: number) => Math.min(1, Math.max(0, n));
+  for (let node = ancestor.nodeType === 3 ? ancestor : walker.nextNode(); node; node = walker.nextNode()) {
+    if (!range.intersectsNode(node) || !node.parentElement?.closest(".textLayer, [data-ocr-line]")) continue;
+    const piece = doc.createRange();
+    piece.selectNodeContents(node);
+    if (node === range.startContainer) piece.setStart(node, range.startOffset);
+    if (node === range.endContainer) piece.setEnd(node, range.endOffset);
+    if (!piece.toString().trim()) continue;
+    for (const r of piece.getClientRects()) {
+      const box: LineBox = [limit((r.left-area.left)/area.width), limit((r.top-area.top)/area.height),
+        limit((r.right-area.left)/area.width), limit((r.bottom-area.top)/area.height)];
+      if (box[2] > box[0] && box[3] > box[1]) boxes.push(box);
+    }
+  }
+  if (boxes.length) return { page, boxes, text };
+}
+
 export interface PdfMark {
   id: string;
   page: number;
   kind: MarkKind;
   color: string;
   points: Point[];
+  boxes?: LineBox[];
   text: string;
 }
 export function parsePageOrder(value: string, total: number): number[] {
@@ -58,12 +86,9 @@ export async function editPdf(
     const t = Math.min(start[1], end[1]),
       b = Math.max(start[1], end[1]);
     const points = mark.points.map(convert);
-    const quad = [
-      [l, t],
-      [r, t],
-      [l, b],
-      [r, b],
-    ].flatMap((p) => convert(p as Point));
+    const boxes = mark.boxes?.length ? mark.boxes : [[l, t, r, b]];
+    const quad = boxes.flatMap(([left, top, right, bottom]) =>
+      [[left, top], [right, top], [left, bottom], [right, bottom]].flatMap(p => convert(p as Point)));
     const xs = points.map((p) => p[0]),
       ys = points.map((p) => p[1]);
     const rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];

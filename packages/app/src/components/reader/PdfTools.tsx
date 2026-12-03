@@ -1,13 +1,20 @@
+import { useAppStore } from "@/stores/app-store";
+import { shortcutChord, shortcutOwner, usePdfShortcuts, type CommandId } from "@/lib/reader/pdf-shortcuts";
+import { toggleReaderBookmark } from "@/lib/reader/bookmark";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { createPortal } from "react-dom";
+import { toast } from "sonner";
+import { ReferenceCard } from "./ReferenceCard";
 import {ReaderAgent} from "./ReaderAgent";
 import { KnowledgeNotes } from "./KnowledgeNotes";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight, PencilRuler, X } from "lucide-react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
 import { resolveDesktopDataPath } from "@/lib/storage/desktop-library-root";
 import { Button } from "@/components/ui/button";
-import { editPdf, parsePageOrder, type MarkKind, type PdfMark } from "@/lib/reader/pdf-edits";
+import { pdfTextSelection, type PdfTextSelection, editPdf, parsePageOrder, type MarkKind, type PdfMark } from "@/lib/reader/pdf-edits";
 import type { FoliateViewerHandle } from "./FoliateViewer";
 import { PdfPageMarks } from "./PdfPageMarks";
 
@@ -22,7 +29,9 @@ const tools = [
   ["note", "便笺", "Sticky note"],
 ] as const;
 export function PdfTools({
+  selectionActions, dismissSelection,
   viewer,
+  tabId,
   bookId,
   path,
   page,
@@ -33,7 +42,10 @@ export function PdfTools({
   toggleSearch,
   spread,
 }: {
+  selectionActions: React.Ref<(kind: "highlight" | "underline" | "strike" | "note", selection: PdfTextSelection, color?: string) => void>;
+  dismissSelection: () => void;
   viewer: React.RefObject<FoliateViewerHandle | null>;
+  tabId: string;
   bookId: string;
   path: string;
   page: number;
@@ -44,6 +56,7 @@ export function PdfTools({
   zoom: number;
   changeZoom: (zoom: number) => void;
 }) {
+  const active=useAppStore(s=>s.activeTabId===tabId);
   const { i18n } = useTranslation();
   const label = (zh: string, en: string) => (i18n.language.startsWith("zh") ? zh : en);
   const key = "pdf-annotations-v1:" + bookId;
@@ -82,6 +95,34 @@ export function PdfTools({
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false);
   const [docs, setDocs] = useState<Array<{ index: number; doc: Document }>>([]);
+  const [context, setContext] = useState<{ x: number; y: number; index: number; text: string; selection?: PdfTextSelection } | null>(null);
+  useEffect(() => {
+    setContext(null);
+    const cleanups = docs.map(({ doc, index }) => {
+      const show = (event: MouseEvent) => {
+        const frame = doc.defaultView?.frameElement as HTMLElement | null;
+        if (!frame) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const rect = frame.getBoundingClientRect();
+        const sel = doc.getSelection();
+        setContext({
+          selection: sel?.rangeCount ? pdfTextSelection(sel.getRangeAt(0), index, sel.toString()) : undefined,
+          x: rect.left + event.clientX * rect.width / Math.max(1, frame.offsetWidth),
+          y: rect.top + event.clientY * rect.height / Math.max(1, frame.offsetHeight),
+          index, text: doc.getSelection()?.toString() ?? "",
+        });
+      };
+      const dismiss = () => setContext(null);
+      doc.addEventListener("contextmenu", show, true);
+      doc.addEventListener("pointerdown", dismiss, true);
+      return () => {
+        doc.removeEventListener("contextmenu", show, true);
+        doc.removeEventListener("pointerdown", dismiss, true);
+      };
+    });
+    return () => cleanups.forEach(remove => remove());
+  }, [docs, page]);
   const dock = useRef<HTMLDivElement>(null);
   const visit = useRef({ pages: [] as number[], index: -1, target: 0 });
   const runtime = useRef({ zoom, page, total, changeZoom });
@@ -111,7 +152,33 @@ export function PdfTools({
     };
     refresh();
     return ()=>clearTimeout(timer);
-  }, [viewer, page, total, zoom, spread, open]);
+  }, [viewer, page, total, spread, open]);
+  const dispatchShortcut = useRef<(id: CommandId) => void>(() => {});
+  dispatchShortcut.current = id => {
+    switch (id) {
+      case "prev": return go(page-1);
+      case "next": return go(page+1);
+      case "first": return go(1);
+      case "last": return go(total);
+      case "jump": return dock.current?.querySelector<HTMLInputElement>("input[inputmode=numeric]")?.select();
+      case "zoomIn": return changeZoom(Math.min(3,zoom+.1));
+      case "zoomOut": return changeZoom(Math.max(.05,zoom-.1));
+      case "actual": return changeZoom(1);
+      case "outline": return toggleOutline();
+      case "search": return toggleSearch();
+      case "bookmark": toggleReaderBookmark(tabId, viewer.current?.getVisibleText()); return;
+      case "tools": setOpen(v => !v); return;
+      default:
+        if (id === "highlight" || id === "underline" || id === "strike" || id === "note") {
+          for (const {doc,index} of docs) {
+            const sel = doc.getSelection();
+            const target = sel?.rangeCount ? pdfTextSelection(sel.getRangeAt(0),index,sel.toString()) : undefined;
+            if (target) return markText(id,target);
+          }
+        }
+        setOpen(true); setTool(id);
+    }
+  };
   useEffect(() => {
     const wheel = (event: WheelEvent) => {
       if (
@@ -122,38 +189,28 @@ export function PdfTools({
         return;
       event.preventDefault();
       event.stopPropagation();
-      const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
-      const next = Math.max(
-        0.5,
-        Math.min(4, runtime.current.zoom * Math.exp(-Math.max(-150, Math.min(150, delta)) * 0.002)),
-      );
+      const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * innerHeight : event.deltaY;
+      const current = runtime.current.zoom;
+      const renderer = viewer.current?.getView()?.renderer as { getFitZoomFactors?: () => number[] } | undefined;
+      const stops = renderer?.getFitZoomFactors?.() ?? [1];
+      const desired = Math.max(0.05, Math.min(3, current * Math.exp(-Math.max(-150, Math.min(150, delta)) * 0.002)));
+      const crossed = stops.filter(stop => stop >= 0.05 && stop <= 3 && (
+        desired > current ? stop > current + 0.00001 && stop <= desired : stop < current - 0.00001 && stop >= desired
+      ));
+      const next = crossed.sort((a, b) => Math.abs(a - current) - Math.abs(b - current))[0] ?? desired;
       runtime.current.zoom = next;
       runtime.current.changeZoom(next);
     };
     const keyboard = (e: KeyboardEvent) => {
-      if (
-        !dock.current?.lastElementChild?.getClientRects().length ||
-        (e.target as HTMLElement)?.closest?.("input,textarea,select,[contenteditable=true]")
-      )
-        return;
-      if (e.key === "Escape") {
-        setTool(null);
-        setOpen(false);
-        return;
-      }
-      if (!(e.ctrlKey || e.metaKey)) return;
-      if (["+", "=", "-", "0"].includes(e.key)) {
-        e.preventDefault();
-        e.stopPropagation();
-        runtime.current.changeZoom(
-          e.key === "0" ? 1 : runtime.current.zoom + (e.key === "-" ? -0.1 : 0.1),
-        );
-      }
-      if (e.key.toLowerCase() === "g") {
-        e.preventDefault();
-        e.stopPropagation();
-        dock.current?.querySelector<HTMLInputElement>("input[inputmode=numeric]")?.select();
-      }
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || document.querySelector('[role="dialog"],[role="menu"]') ||
+          !dock.current?.lastElementChild?.getClientRects().length ||
+          (e.target as HTMLElement)?.closest?.("input,textarea,select,[contenteditable=true],[role=textbox]")) return;
+      if (e.key === "Escape") {setTool(null); setOpen(false); return;}
+      const command = shortcutOwner(shortcutChord(e), usePdfShortcuts.getState().overrides);
+      if (!command || ((e.key === " " || e.key === "Enter") && (e.target as HTMLElement)?.closest?.("button,a"))) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      dispatchShortcut.current(command[0]);
     };
     const documents = [document, ...docs.map((item) => item.doc)];
     for (const d of documents) {
@@ -180,6 +237,20 @@ export function PdfTools({
     redo.current = [];
     store(next);
   }
+  function markText(kind: "highlight" | "underline" | "strike" | "note", selection: PdfTextSelection, shade = color) {
+    const { boxes, page, text } = selection;
+    const points: PdfMark["points"] = kind === "note" ? [[boxes[0][0], boxes[0][1]]] : [
+      [Math.min(...boxes.map(b => b[0])), Math.min(...boxes.map(b => b[1]))],
+      [Math.max(...boxes.map(b => b[2])), Math.max(...boxes.map(b => b[3]))],
+    ];
+    const id = crypto.randomUUID();
+    commit([...marks, { id, kind, page, color: shade, points, text, boxes: kind === "note" ? undefined : boxes }]);
+    setSelected(id);
+    if (kind === "note") setOpen(true);
+    for (const {doc} of docs) doc.getSelection()?.removeAllRanges();
+    dismissSelection();
+  }
+  useImperativeHandle(selectionActions, () => markText);
   function history(direction: number) {
     const h = visit.current,
       i = h.index + direction;
@@ -272,6 +343,36 @@ export function PdfTools({
   );
   return (
     <>
+      {context && createPortal(
+        <DropdownMenu open modal={false} onOpenChange={value => { if (!value) setContext(null); }}>
+          <DropdownMenuTrigger asChild><button tabIndex={-1} aria-label={label("书页菜单", "Page menu")}
+            className="pointer-events-none fixed h-px w-px opacity-0" style={{ left: context.x, top: context.y }} /></DropdownMenuTrigger>
+          <DropdownMenuContent align="start" collisionPadding={8} sideOffset={0}
+            className="z-[85] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto"
+            onCloseAutoFocus={event => event.preventDefault()}>
+            <DropdownMenuItem disabled={!context.text} onSelect={() => {
+              void navigator.clipboard.writeText(context.text).catch(error => toast.error(String(error)));
+            }}>{label("复制选中文字", "Copy selected text")}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={async () => {
+              if (viewer.current?.getFixedPage()?.index !== context.index) await viewer.current?.goToIndex(context.index);
+              toggleReaderBookmark(tabId, context.text || viewer.current?.getVisibleText());
+            }}>{label("切换此页书签", "Toggle page bookmark")}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={toggleOutline}>{commands[0].name}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={toggleSearch}>{commands[1].name}</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            {tools.filter(([id]) => ["note", "highlight", "underline", "strike", "ink"].includes(id)).map(([id, zh, en]) =>
+              <DropdownMenuItem key={id} onSelect={() => {
+                if (context.selection && (id === "note" || id === "highlight" || id === "underline" || id === "strike")) markText(id, context.selection);
+                else { setTool(id); setOpen(true); }
+              }}>{label(zh, en)}</DropdownMenuItem>)}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={context.index === 0} onSelect={() => go(context.index)}>{label("上一页", "Previous page")}</DropdownMenuItem>
+            <DropdownMenuItem disabled={context.index + 1 >= total} onSelect={() => go(context.index + 2)}>{label("下一页", "Next page")}</DropdownMenuItem>
+            <DropdownMenuItem disabled={zoom >= 3} onSelect={() => changeZoom(Math.min(3, zoom + 0.1))}>{label("放大", "Zoom in")}</DropdownMenuItem>
+            <DropdownMenuItem disabled={zoom <= 0.05} onSelect={() => changeZoom(Math.max(0.05, zoom - 0.1))}>{label("缩小", "Zoom out")}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => changeZoom(1)}>{label("实际大小", "Actual size")}</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>, document.body)}
       {docs.map((item) => (
         <PdfPageMarks
           book={bookId}
@@ -314,6 +415,7 @@ export function PdfTools({
                 <X size={16} />
               </button>
             </div>
+            <button className="underline" onClick={() => useAppStore.getState().setShowSettings(true, "shortcuts")}>{label("自定义快捷键", "Customize shortcuts")}</button>
             <div className="flex flex-wrap gap-1">
               {action(label("首页", "First"), () => go(1), page <= 1)}
               {action(label("末页", "Last"), () => go(total), page >= total)}
@@ -548,7 +650,7 @@ export function PdfTools({
                 }
               }}
             />
-            <span className="tabular-nums">/ {total || "—"}</span><ReaderAgent book={bookId} page={page} viewer={viewer}/>
+            <span className="tabular-nums">/ {total || "—"}</span><ReferenceCard book={bookId} page={page}/><ReaderAgent active={active} book={bookId} page={page} viewer={viewer}/>
             <button
               disabled={page >= total}
               aria-label={label("下一个物理页", "Next PDF page")}

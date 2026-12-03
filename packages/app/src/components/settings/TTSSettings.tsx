@@ -1,3 +1,4 @@
+import { listSpeechCatalog } from "@app/core/tts";
 import { Button } from "@/components/ui/button";
 import { PasswordInput } from "@/components/ui/password-input";
 import {
@@ -69,6 +70,23 @@ export function TTSSettings() {
   const stop = useTTSStore((s) => s.stop);
 
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [catalog,setCatalog]=useState<{voices:string[];models:string[]}>({voices:[],models:[]});
+  const [catalogStatus,setCatalogStatus]=useState("");
+  const catalogRequest=useRef<AbortController | null>(null);
+  useEffect(() => {
+    setCatalog({voices:[],models:[]}); setCatalogStatus("");
+    return () => catalogRequest.current?.abort();
+  }, [config.openaiTtsBaseUrl, config.activeProfileId, config.openaiTtsApiKey]);
+  const loadCatalog=async () => {
+    catalogRequest.current?.abort();
+    const controller=new AbortController(); catalogRequest.current=controller;
+    const zh=i18n.language.startsWith("zh");
+    setCatalogStatus(zh?"正在连接…":"Connecting…");
+    try {
+      const data=await listSpeechCatalog(config.openaiTtsBaseUrl,config.openaiTtsApiKey,AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]));
+      if (!controller.signal.aborted) {setCatalog(data);setCatalogStatus(zh?data.voices.length+" 种音色":data.voices.length+" voices");}
+    } catch(error) {if (!controller.signal.aborted) setCatalogStatus(String(error));}
+  };
   const [isPreviewing, setIsPreviewing] = useState(false);
   const previewRunRef = useRef(0);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -471,6 +489,9 @@ export function TTSSettings() {
 
           {config.engine === "openai-compatible" && (
             <>
+              <div className="flex items-center gap-3"><Button variant="secondary" size="sm" onClick={loadCatalog}>{i18n.language.startsWith("zh")?"获取模型和音色":"Load models and voices"}</Button><span role="status" className="text-xs">{catalogStatus}</span></div>
+              <datalist id="speech-models">{catalog.models.map(id=><option key={id} value={id}/>)}</datalist>
+              <datalist id="speech-voices">{catalog.voices.map(id=><option key={id} value={id}/>)}</datalist>
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-2">
                   <span className="text-sm text-foreground">{t("tts.baseUrl", "Base URL")}</span>
@@ -509,6 +530,7 @@ export function TTSSettings() {
                   <span className="text-sm text-foreground">{t("tts.model", "Model")}</span>
                   <input
                     className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                    list="speech-models" aria-label={t("tts.model","Model")}
                     value={config.openaiTtsModel}
                     onChange={(e) => {
                       updateActiveProfile({ model: e.target.value });
@@ -520,6 +542,7 @@ export function TTSSettings() {
                   <span className="text-sm text-foreground">{t("tts.voice")}</span>
                   <input
                     className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                    list="speech-voices" aria-label={t("tts.voice")}
                     value={config.openaiTtsVoice}
                     onChange={(e) => {
                       updateActiveProfile({ voice: e.target.value });

@@ -165,7 +165,7 @@
     "promptStatsCached": "{{chars}} chars · From cache (orig {{totalMs}}ms)",
     "promptEmpty": "Start narrating this page to inspect the exact prompt and latency.",
     "pageInputMode": "Page Input Mode",
-    "inputModeText": "Text (Default)",
+    "inputModeText": "Text first (include figures)",
     "inputModeSmart": "Smart",
     "inputModeImage": "PDF Image",
     "imageQuality": "Screenshot Quality",

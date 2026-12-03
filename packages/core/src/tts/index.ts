@@ -57,7 +57,7 @@ export {
   buildOpenAIChatTTSMessages,
   buildXiaomiTTSUrl,
   buildXiaomiTTSMessages,
-  fetchOpenAITTSAudio,
+  listSpeechCatalog, fetchOpenAITTSAudio,
   fetchXiaomiTTSWav,
   isTTSAbortError,
 } from "./cloud-tts";

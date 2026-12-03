@@ -25,7 +25,7 @@ function joinUrl(baseUrl: string, path: string): string {
 function openAIHeaders(apiKey: string): Record<string, string> {
   return {
     "Content-Type": "application/json",
-    Authorization: `Bearer ${apiKey}`,
+    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
   };
 }
 
@@ -111,14 +111,14 @@ export async function fetchXiaomiTTSWav(text: string, config: TTSConfig): Promis
   return base64ToBytes(audioData);
 }
 
-export async function fetchOpenAITTSAudio(text: string, config: TTSConfig): Promise<Uint8Array> {
-  if (!config.openaiTtsApiKey) throw new Error("OpenAI-compatible TTS API key is required");
+async function requestSpeech(text: string, config: TTSConfig, signal: AbortSignal): Promise<Uint8Array> {
 
   const platform = getPlatformService();
   if (config.openaiTtsEndpoint === "chat-completions") {
     const response = await platform.fetch(joinUrl(config.openaiTtsBaseUrl, "/chat/completions"), {
       method: "POST",
       headers: openAIHeaders(config.openaiTtsApiKey),
+      signal,
       body: JSON.stringify({
         model: config.openaiTtsModel,
         messages: buildOpenAIChatTTSMessages(text, config),
@@ -144,11 +144,13 @@ export async function fetchOpenAITTSAudio(text: string, config: TTSConfig): Prom
   const response = await platform.fetch(joinUrl(config.openaiTtsBaseUrl, "/audio/speech"), {
     method: "POST",
     headers: openAIHeaders(config.openaiTtsApiKey),
+      signal,
     body: JSON.stringify({
       model: config.openaiTtsModel,
       input: text,
+      speed: config.rate,
       voice: config.openaiTtsVoice,
-      response_format: config.openaiTtsFormat,
+      response_format: config.openaiTtsFormat === "pcm16" ? "wav" : config.openaiTtsFormat,
     }),
   });
 
@@ -157,4 +159,58 @@ export async function fetchOpenAITTSAudio(text: string, config: TTSConfig): Prom
   }
 
   return new Uint8Array(await response.arrayBuffer());
+}
+
+const cachedSpeech = new Map<string, Uint8Array>();
+let cachedBytes = 0;
+const cacheLimit = 32 * 1024 * 1024;
+interface SpeechRequest { promise: Promise<Uint8Array>; controller: AbortController; listeners: number }
+const pendingSpeech = new Map<string, SpeechRequest>();
+
+export async function fetchOpenAITTSAudio(text: string, config: TTSConfig, signal?: AbortSignal): Promise<Uint8Array> {
+  signal?.throwIfAborted();
+  const key = JSON.stringify([config.openaiTtsBaseUrl, config.openaiTtsEndpoint, config.openaiTtsApiKey,
+    config.openaiTtsModel, config.openaiTtsVoice, config.rate, config.openaiTtsFormat, config.openaiTtsStylePrompt, text]);
+  const cached = cachedSpeech.get(key);
+  if (cached) { cachedSpeech.delete(key); cachedSpeech.set(key,cached); return cached; }
+  let active = pendingSpeech.get(key);
+  if (!active || active.controller.signal.aborted) {
+    const controller = new AbortController();
+    const promise = requestSpeech(text,config,AbortSignal.any([controller.signal,AbortSignal.timeout(45000)])).then(bytes => {
+      controller.signal.throwIfAborted();
+      if (!bytes.length) throw Error("Empty speech response");
+      if (bytes.length <= cacheLimit) {
+        while (cachedBytes + bytes.length > cacheLimit) {
+          const oldest = cachedSpeech.keys().next().value!;
+          cachedBytes -= cachedSpeech.get(oldest)!.byteLength; cachedSpeech.delete(oldest);
+        }
+        cachedBytes += bytes.length; cachedSpeech.set(key,bytes);
+      }
+      return bytes;
+    }).finally(() => {if (pendingSpeech.get(key)?.controller === controller) pendingSpeech.delete(key);});
+    active = { promise, controller, listeners:0 }; pendingSpeech.set(key,active);
+  }
+  const request=active;
+  request.listeners++;
+  let cancel: (() => void) | undefined;
+  try {
+    return await new Promise<Uint8Array>((resolve,reject) => {
+      cancel=()=>reject(signal?.reason ?? new DOMException("Aborted","AbortError"));
+      signal?.addEventListener("abort",cancel,{once:true});
+      request.promise.then(resolve,reject);
+    });
+  } finally {
+    if (cancel) signal?.removeEventListener("abort",cancel);
+    if (--request.listeners === 0 && pendingSpeech.get(key)===request) request.controller.abort();
+  }
+}
+export async function listSpeechCatalog(base: string, key: string, signal: AbortSignal) {
+  const load = async (path:string) => {
+    const response=await getPlatformService().fetch(joinUrl(base,path),{headers:openAIHeaders(key),signal});
+    if (!response.ok) throw await buildTTSHttpError("Speech catalog",response);
+    return response.json();
+  };
+  const [voices,models]=await Promise.all([load("/audio/voices"),load("/models")]);
+  const ids=(list:unknown):string[] => Array.isArray(list) ? list.map(v=>typeof v==="string"?v:v?.id).filter(v=>typeof v==="string") : [];
+  return {voices:ids(voices.voices ?? voices.data ?? voices), models:ids(models.data ?? models)};
 }

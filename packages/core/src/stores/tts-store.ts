@@ -260,6 +260,7 @@ function startPlayback(
     _sessionCurrentIndex = absoluteIndex;
     set({
       currentChunkIndex: absoluteIndex,
+      activeSentence: _sessionSegments[absoluteIndex] ?? "",
       totalChunks: Math.max(_sessionSegments.length, total),
     });
   };
@@ -330,6 +331,7 @@ export interface TTSState {
   playState: TTSPlayState;
   /** Current text being spoken */
   currentText: string;
+  activeSentence: string;
   /** TTS configuration (persisted) */
   config: TTSConfig;
   /** Callback invoked when current text finishes playing naturally (not by stop) */
@@ -377,6 +379,7 @@ export const useTTSStore = create<TTSState>()(
     (set, get) => ({
       playState: "stopped",
       currentText: "",
+      activeSentence: "",
       config: DEFAULT_TTS_CONFIG,
       onEnd: null,
       currentChunkIndex: 0,
@@ -408,6 +411,7 @@ export const useTTSStore = create<TTSState>()(
           playState: "loading",
           lastError: null,
           currentText: sessionSegments.join(" "),
+          activeSentence: "",
           currentChunkIndex: 0,
           totalChunks: sessionSegments.length,
         });
@@ -478,6 +482,7 @@ export const useTTSStore = create<TTSState>()(
         set({
           playState: "stopped",
           currentText: "",
+      activeSentence: "",
           onEnd: null,
           currentChunkIndex: 0,
           totalChunks: 0,
@@ -597,6 +602,7 @@ export const useTTSStore = create<TTSState>()(
     {
       playState: "stopped" as const,
       currentText: "",
+      activeSentence: "",
       currentChunkIndex: 0,
       totalChunks: 0,
       currentLocationCfi: "",

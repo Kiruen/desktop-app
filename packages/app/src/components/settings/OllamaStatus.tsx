@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { ollamaRequest, type RunningOllamaModel } from "@app/core/ai";
+import { NARRATION_CONTEXT, ollamaRequest, type RunningOllamaModel } from "@app/core/ai";
 import type { AIEndpoint } from "@app/core/types";
 import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
@@ -45,7 +45,7 @@ export function OllamaStatus({ endpoint, model }: { endpoint: AIEndpoint; model?
     setActionError("");
     try {
       const res = await ollamaRequest(endpoint, "generate", { model, stream: false,
-        keep_alive: -1, options: { num_ctx: 4096 } }, AbortSignal.timeout(120000));
+        keep_alive: -1, options: { num_ctx: NARRATION_CONTEXT } }, AbortSignal.timeout(120000));
       if (!(await res.json()).done) throw new Error("Incomplete preload");
       setRefresh(value => value + 1);
     } catch (err) { setActionError(String(err)); }

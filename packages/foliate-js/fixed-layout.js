@@ -43,6 +43,8 @@ export class FixedLayout extends HTMLElement {
   #side;
   #zoom;
   #zoomFactor = 1;
+  #fitFactors = [1];
+  getFitZoomFactors() { return this.#fitFactors; }
   constructor() {
     super();
 
@@ -59,7 +61,8 @@ export class FixedLayout extends HTMLElement {
 
     this.#observer.observe(this);
   }
-  attributeChangedCallback(name, _, value) {
+  attributeChangedCallback(name, previous, value) {
+    if (value === previous) return;
     switch (name) {
       case "zoom":
         this.#zoom =
@@ -175,6 +178,17 @@ export class FixedLayout extends HTMLElement {
       iframe.src = src;
     });
   }
+  #gutter;
+  #scrollbarWidth() {
+    if (this.#gutter === undefined) {
+      const probe = document.createElement("div");
+      probe.style.cssText = "position:absolute;visibility:hidden;width:100px;height:100px;overflow:scroll";
+      this.#root.append(probe);
+      this.#gutter = probe.offsetWidth - probe.clientWidth;
+      probe.remove();
+    }
+    return this.#gutter;
+  }
   #render(side = this.#side) {
     if (!side) return;
     const left = this.#left ?? {};
@@ -186,30 +200,24 @@ export class FixedLayout extends HTMLElement {
     const blankWidth = left.width ?? right.width ?? 0;
     const blankHeight = left.height ?? right.height ?? 0;
 
-    const fitScale =
-      typeof this.#zoom === "number" && !Number.isNaN(this.#zoom)
-        ? this.#zoom
-        : (this.#zoom === "fit-width"
-            ? portrait || this.#center
-              ? width / (target.width ?? blankWidth)
-              : width / ((left.width ?? blankWidth) + (right.width ?? blankWidth))
-            : portrait || this.#center
-              ? Math.min(
-                  width / (target.width ?? blankWidth),
-                  height / (target.height ?? blankHeight),
-                )
-              : Math.min(
-                  width / ((left.width ?? blankWidth) + (right.width ?? blankWidth)),
-                  height / Math.max(left.height ?? blankHeight, right.height ?? blankHeight),
-                )) || 1;
+    const single = portrait || this.#center;
+    const pageWidth = single ? target.width ?? blankWidth : (left.width ?? blankWidth) + (right.width ?? blankWidth);
+    const pageHeight = single ? target.height ?? blankHeight : Math.max(left.height ?? blankHeight, right.height ?? blankHeight);
+    if (!pageWidth || !pageHeight || !width || !height) return;
+    const pageFit = Math.min(width / pageWidth, height / pageHeight);
+    // Reserve the actual platform scrollbar width only when width-fit overflows vertically.
+    const widthFit = (width - (pageHeight * width / pageWidth > height + 0.5 ? this.#scrollbarWidth() : 0)) / pageWidth;
+    const fitScale = this.#zoom === "fit-width" ? widthFit : pageFit;
+    this.#fitFactors = [pageFit / fitScale, widthFit / fitScale];
     const scale =
       typeof this.#zoom === "number" && !Number.isNaN(this.#zoom)
-        ? fitScale
+        ? this.#zoom
         : fitScale * this.#zoomFactor;
 
     const transform = (frame) => {
       const { element, iframe, width, height, blank, onZoom } = frame;
       if (!iframe) return;
+      if (portrait && frame !== target) { element.style.display = "none"; return; }
       if (onZoom) onZoom({ doc: frame.iframe.contentDocument, scale });
       const iframeScale = onZoom ? scale : 1;
       Object.assign(iframe.style, {
@@ -227,9 +235,7 @@ export class FixedLayout extends HTMLElement {
         flexShrink: "0",
         marginBlock: "auto",
       });
-      if (portrait && frame !== target) {
-        element.style.display = "none";
-      }
+
     };
     if (this.#center) {
       transform(this.#center);

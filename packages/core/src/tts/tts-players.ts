@@ -31,6 +31,10 @@ export class BrowserTTSPlayer implements ITTSPlayer {
   private _paused = false;
   private currentUtterance: SpeechSynthesisUtterance | null = null;
   private hasSpokenChunk = false;
+  private startTimer?: ReturnType<typeof setTimeout>;
+  private started = false;
+  private pausedAt = 0;
+  private activeConfig?: TTSConfig;
 
   onStateChange?: (state: "playing" | "paused" | "stopped") => void;
   onChunkChange?: (index: number, total: number) => void;
@@ -53,12 +57,12 @@ export class BrowserTTSPlayer implements ITTSPlayer {
       return;
     }
     this.stop();
+    this.activeConfig=config;
     this.chunks = Array.isArray(text) ? text.filter(Boolean) : splitIntoChunks(text);
     this.currentIndex = 0;
     this._speaking = true;
     this._paused = false;
     this.hasSpokenChunk = false;
-    this.onStateChange?.("playing");
     this.speakChunk(config);
   }
 
@@ -81,7 +85,8 @@ export class BrowserTTSPlayer implements ITTSPlayer {
     return { voice: matched, lang: matched?.lang || targetLang };
   }
 
-  private speakChunk(config: TTSConfig) {
+  private speakChunk(config: TTSConfig, retry = false) {
+    clearTimeout(this.startTimer);
     if (typeof window === "undefined" || !window.speechSynthesis) return;
     if (this.currentIndex >= this.chunks.length) {
       const onEnd = this.onEnd;
@@ -110,7 +115,12 @@ export class BrowserTTSPlayer implements ITTSPlayer {
     if (voice) utt.voice = voice;
     this.currentUtterance = utt;
 
+    this.started = false;
     utt.onstart = () => {
+      if (this.currentUtterance !== utt) return;
+      clearTimeout(this.startTimer);
+      this.started = true;
+      if (!this._paused) this.onStateChange?.("playing");
       this.hasSpokenChunk = true;
       this.onChunkChange?.(this.currentIndex, this.chunks.length);
     };
@@ -125,7 +135,20 @@ export class BrowserTTSPlayer implements ITTSPlayer {
     };
 
     utt.onerror = (e) => {
-      if (e.error === "canceled" || e.error === "interrupted") return;
+      if (this.currentUtterance !== utt) return;
+      clearTimeout(this.startTimer);
+      if (e.error === "canceled" || e.error === "interrupted") {
+        if (this._paused) return;
+        if (!retry && !this.started) {
+          this.startTimer = setTimeout(() => {
+            if (this.currentUtterance === utt && !this._paused) this.speakChunk(config, true);
+          }, 80);
+          return;
+        }
+        this.stop();
+        this.onError?.(new Error("System TTS playback interrupted"));
+        return;
+      }
       console.error("[TTS] SpeechSynthesis error:", e.error);
       if (!this.hasSpokenChunk && this.currentIndex === this.chunks.length - 1) {
         this._speaking = false;
@@ -139,12 +162,26 @@ export class BrowserTTSPlayer implements ITTSPlayer {
       this.currentIndex++;
       if (this._speaking) this.speakChunk(config);
     };
+    this.startTimer = setTimeout(() => {
+      if (this.currentUtterance !== utt || this.started || this._paused) return;
+      this.currentUtterance = null;
+      synth.cancel();
+      if (retry) {
+        this.stop();
+        this.onError?.(new Error("System TTS did not start"));
+      } else {
+        this.startTimer = setTimeout(() => {
+          if (this._speaking && !this._paused) this.speakChunk(config, true);
+        }, 80);
+      }
+    }, 2200);
     synth.speak(utt);
   }
 
   pause() {
     if (typeof window === "undefined" || !window.speechSynthesis) return;
     if (!this._speaking || this._paused) return;
+    this.pausedAt=Date.now();
     window.speechSynthesis.pause();
     this._paused = true;
     this.onStateChange?.("paused");
@@ -153,12 +190,18 @@ export class BrowserTTSPlayer implements ITTSPlayer {
   resume() {
     if (typeof window === "undefined" || !window.speechSynthesis) return;
     if (!this._speaking || !this._paused) return;
-    window.speechSynthesis.resume();
-    this._paused = false;
+    const synth=window.speechSynthesis;
+    this._paused=false;
+    if (this.activeConfig && (!synth.speaking || Date.now()-this.pausedAt>30000)) {
+      this.currentUtterance=null;
+      synth.cancel(); synth.resume(); this.speakChunk(this.activeConfig); return;
+    }
+    synth.resume();
     this.onStateChange?.("playing");
   }
 
   stop() {
+    clearTimeout(this.startTimer);
     this.currentUtterance = null;
     if (typeof window !== "undefined" && window.speechSynthesis) {
       const synth = window.speechSynthesis;
@@ -806,7 +849,7 @@ class BufferedAudioTTSPlayer implements ITTSPlayer {
   onError?: (error: Error) => void;
   onEnd?: () => void;
 
-  constructor(private fetchAudio: (text: string, config: TTSConfig) => Promise<Uint8Array>) {}
+  constructor(private fetchAudio: (text: string, config: TTSConfig, signal?: AbortSignal) => Promise<Uint8Array>) {}
 
   get paused() {
     return this._paused;
@@ -847,7 +890,7 @@ class BufferedAudioTTSPlayer implements ITTSPlayer {
       if (!this._playing || myRun !== this.runId) return;
       this.abortController = new AbortController();
       try {
-        const bytes = await this.fetchAudio(chunks[i], config);
+        const bytes = await this.fetchAudio(chunks[i], config, this.abortController.signal);
         if (!this._playing || myRun !== this.runId || !this.audioCtx || !this.gainNode) return;
         const audioBuffer = await this.audioCtx.decodeAudioData(bytesToArrayBuffer(bytes));
         if (!this._playing || myRun !== this.runId || !this.audioCtx || !this.gainNode) return;
@@ -862,7 +905,9 @@ class BufferedAudioTTSPlayer implements ITTSPlayer {
         if (i === 0) this.onStateChange?.("playing");
       } catch (err) {
         if (!this._playing || myRun !== this.runId || isTTSAbortError(err)) return;
-        console.error("[Buffered TTS] chunk error:", err);
+        this.stop();
+        this.onError?.(err instanceof Error ? err : new Error(String(err)));
+        return;
       }
     }
 
@@ -980,6 +1025,7 @@ export class OpenAICompatibleTTSPlayer implements ITTSPlayer {
         ? this.pcmPlayer
         : this.bufferedPlayer;
     this.activePlayer.onStateChange = (state) => this.onStateChange?.(state);
+    this.activePlayer.onError = error => this.onError?.(error);
     this.activePlayer.onChunkChange = (index, total) => this.onChunkChange?.(index, total);
     this.activePlayer.onEnd = () => this.onEnd?.();
     return this.activePlayer.speak(text, config);

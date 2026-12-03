@@ -86,6 +86,7 @@ export interface ViewSettings {
   useBookFonts?: boolean; // default true: honor the book's own (embedded) fonts
   viewMode: ViewMode;
   paginatedLayout: PaginatedLayout;
+  fixedLayoutFit?: "fit-page" | "fit-width";
   fixedLayoutZoom?: number; // relative zoom multiplier for PDF/CBZ fixed layouts
   pageMargin: number; // px
   paragraphSpacing: number;

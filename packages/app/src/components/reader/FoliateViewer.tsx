@@ -1,6 +1,8 @@
 import {useOcrJobs,ocrKey} from "@/lib/reader/page-ocr";
 import { invoke as invokeNative } from "@tauri-apps/api/core";
+import { readableEvidence } from "@app/core/storyteller";
 import type { ScanRow, StorySourceCue } from "@app/core/storyteller";
+import { pdfTextSelection, type PdfTextSelection } from "@/lib/reader/pdf-edits";
 import { useBookShortcuts } from "@/hooks/reader/useBookShortcuts";
 import { useFoliateEvents } from "@/hooks/reader/useFoliateEvents";
 import type { FoliateView } from "@/hooks/reader/useFoliateView";
@@ -747,6 +749,7 @@ export interface TOCItem {
 
 /** Selection from book content */
 export interface BookSelection {
+  pdf?: PdfTextSelection;
   text: string;
   cfi?: string;
   chapterIndex?: number;
@@ -786,6 +789,7 @@ export interface FoliateViewerHandle {
   getView: () => FoliateView | null;
   /** Get visible text on the current page for TTS */
   scanImage:(index:number)=>Promise<string|null>;
+  referenceImage:(index:number,text:string)=>Promise<string | undefined>;
   readAgentPage:(index:number)=>Promise<string>;
   getVisibleText: () => string;
   getVisibleTTSSegments: (alignCfi?: string | null) => Promise<TTSSegmentDetail[]>;
@@ -1160,7 +1164,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         if (!section?.createDocument) return "";
         try {
           const doc = await section.createDocument();
-          return normalizeTTSSegmentText(doc.body?.textContent) || useOcrJobs.getState().jobs[ocrKey(bookKey,sectionIndex+1)]?.lines.map(l=>l.text).join("\n") || "";
+          return doc.body?.textContent?.trim() || useOcrJobs.getState().jobs[ocrKey(bookKey,sectionIndex+1)]?.lines.map(l=>l.text).join("\n") || "";
         } catch {
           return "";
         }
@@ -1803,7 +1807,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         const view = viewRef.current;
         if (!view) return null;
 
-        const lookaheadPages = Math.max(0, Math.min(5, options?.lookaheadPages ?? 2));
+        const lookaheadPages = Math.max(0, Math.min(400, options?.lookaheadPages ?? 0));
         const pageInputMode = options?.pageInputMode ?? "text";
         const imageQuality = options?.imageQuality ?? "low";
         const spreadOffset = options?.spreadOffset ?? (options?.nextSpreadPreview ? 1 : 0);
@@ -1826,47 +1830,60 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           const lastIdx = firstIdx;
           const liveDoc = contents.find((item) => item.index === firstIdx ||
             (item.doc && pdfDocIndexRef.current.get(item.doc) === firstIdx))?.doc;
-          let combinedText = "";
-          if (pageInputMode !== "image") {
-            combinedText = (await readSectionPlainText(firstIdx)) ||
-              normalizeTTSSegmentText(liveDoc?.querySelector(".textLayer")?.textContent);
-          }
-          if (pageInputMode === "text" && !combinedText.trim()) throw new Error("本页没有可提取的文字，请在说书设置中选择智能或截图模式。");
+          const extracted = (await readSectionPlainText(firstIdx)) ||
+            liveDoc?.querySelector(".textLayer")?.textContent?.trim() || "";
+          const brokenText=Boolean(extracted && !readableEvidence(extracted));
+          const combinedText=brokenText ? extracted.split(/[\n\uFFFD\u25A0\u25A1\u25AF\uE000-\uF8FF\x00-\x08]+/u).filter(part => part.trim().length >= 2 && readableEvidence(part)).join("\n") : extracted;
+          const section = bookDoc.sections?.[firstIdx] as {
+            hasStoryVisuals?: () => Promise<boolean>;
+            renderStoryImage?: (quality: StorytellerImageQuality, includeDetails?: boolean) =>
+              Promise<{ url: string; ocrUrl?: string; regions: ScanRow[][]; details?: string[] }>;
+          } | undefined;
           let scanText: string[] | undefined;
+          let unassignedLines: string[] | undefined;
           let scanRegions: ScanRow[][] | undefined;
           let pageImages: string[] | undefined;
-          if (pageInputMode === "image" || (pageInputMode === "smart" && !combinedText.trim())) {
-            const section = bookDoc.sections?.[firstIdx] as
-              { renderStoryImage?: (quality: StorytellerImageQuality) => Promise<{ url: string; ocrUrl?: string; regions: ScanRow[][] }> } | undefined;
+          // A text layer can contain just a running header on an otherwise scanned page.
+          const hasVisuals = brokenText || !combinedText.trim() || (await section?.hasStoryVisuals?.() ?? true);
+          const needsImage = pageInputMode === "image" || hasVisuals;
+          if (needsImage) {
             const image = section?.renderStoryImage
-              ? await section.renderStoryImage(imageQuality)
-              : { url: liveDoc && await captureFixedPageAsDataUrl(liveDoc, imageQuality), regions: [], ocrUrl: undefined };
+              ? await section.renderStoryImage(imageQuality, hasVisuals)
+              : { url: liveDoc && await captureFixedPageAsDataUrl(liveDoc, imageQuality), regions: [], details: [], ocrUrl: undefined };
             if (!image?.url) throw new Error("无法读取本页画面");
-            pageImages = [image.url];
+            pageImages = [image.url, ...(image.details ?? [])];
             scanRegions = image.regions;
-            if (image.ocrUrl && scanRegions.length) {
+            if (hasVisuals && image.ocrUrl) {
               const lines = await invokeNative<Array<{ text: string; x: number; y: number }>>(
                 "recognize_story_lines", { jpeg: image.ocrUrl.split(",")[1] },
               ).catch(() => []);
+              const assigned = new Set<typeof lines[number]>();
               scanText = image.regions.map(rows => lines.filter(line => rows.some(row =>
                 line.y >= row.y - 0.002 && line.y <= row.y + row.h + 0.002 &&
                 line.x >= row.x - 0.012 && line.x <= row.x + row.w + 0.012))
-                .map(line => line.text).join(" ").replace(/([\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g, "$1"));
+                .map(line => {
+                  assigned.add(line);
+                  return line.text;
+                }).join(" ").replace(/([\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g, "$1"));
+              unassignedLines = lines.filter(line => !assigned.has(line)).map(line => line.text);
             }
           }
 
+          // With a genuine text layer, prefer its exact anchors to unlabelled image bands.
+          if (combinedText.trim() && !scanText?.some(Boolean)) scanRegions = undefined;
           const previousPages = [];
           for (let index = firstIdx - 1; index >= Math.max(0,firstIdx-(options?.recallPages ?? 0)); index--){
             const text = await readSectionPlainText(index);
             if(text) previousPages.push({page:index+1,text:text.slice(0,1200)});
           }
-          const upcomingParts: string[] = [];
-          for (let i = 1; i <= lookaheadPages; i++) {
-            const nextIdx = lastIdx + i;
-            if (nextIdx >= totalSections) break;
-            const t = await readSectionPlainText(nextIdx);
-            if (t) upcomingParts.push(`[P.${nextIdx + 1}] ${t.slice(0, Math.floor(420 / lookaheadPages))}`);
-          }
+          const horizon = Math.min(lookaheadPages,totalSections-lastIdx-1);
+          const distances = [...new Set([10, Math.round(horizon*.25), Math.round(horizon*.6), horizon])]
+            .filter(d => d>=10 && d<=horizon);
+          const upcomingParts = await Promise.all(distances.map(async d => {
+            const index=lastIdx+d;
+            const text=await readSectionPlainText(index);
+            return text ? "[P."+(index+1)+"] "+text.slice(0,1500) : "";
+          }));
 
           return {
             pageKey: `fixed:${firstIdx}`,
@@ -1876,8 +1893,9 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             pageImages,
             scanRegions,
             scanText,
+            unassignedLines,
             previousPages,
-            upcomingText: upcomingParts.join("\n\n").slice(0, 1200),
+            upcomingText: upcomingParts.filter(Boolean).join("\n\n"),
             isLastPage: totalSections > 0 ? lastIdx >= totalSections - 1 : true,
             sectionIndex: firstIdx,
             totalSections,
@@ -1915,7 +1933,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         const sectionIndex = lastLocation?.section?.current ?? renderer?.primaryIndex ?? 0;
         const lastCfi = segments[segments.length - 1]?.cfi || lastLocation?.cfi || "";
         const context = lastCfi
-          ? await getTTSSegmentContext(lastCfi, 0, Math.max(14, lookaheadPages * 14))
+          ? await getTTSSegmentContext(lastCfi, 0, 14)
           : { before: [], after: [] };
 
         const upcomingParts = (context.after || []).map((item) => item.text.trim()).filter(Boolean);
@@ -2080,6 +2098,10 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           if(!section?.renderStoryImage)throw Error("无法渲染扫描页");
           if((await section.createDocument?.())?.body.textContent?.trim())return null;
           return (await section.renderStoryImage("high")).ocrUrl??null;
+        },
+        referenceImage:async(index,text)=>{
+          const section=bookDoc.sections?.[index] as {referenceImage?:(text:string)=>Promise<string|undefined>} | undefined;
+          return section?.referenceImage?.(text);
         },
         readAgentPage:async(index:number)=>{
           const doc=await bookDoc.sections?.[index]?.createDocument?.();
@@ -2376,6 +2398,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     // --- Hooks ---
     usePagination({ bookKey, viewRef, containerRef, isFixedLayout });
     useBookShortcuts({
+      enabled: format?.toUpperCase() !== "PDF",
       bookKey,
       viewRef,
       onToggleSearch,
@@ -3212,7 +3235,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           });
         }
 
-        return { text, cfi, chapterIndex, rects: offsetRects, range };
+        return { text, cfi, chapterIndex: selectedContent.index ?? chapterIndex, rects: offsetRects, range,
+          pdf: selectedContent.index != null ? pdfTextSelection(range, selectedContent.index, text) : undefined };
       },
       [],
     );
@@ -3427,6 +3451,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       viewSettings.viewMode,
       viewSettings.paginatedLayout,
       viewSettings.fixedLayoutZoom,
+      viewSettings.fixedLayoutFit,
       viewSettings.pageMargin,
       isFixedLayout,
       appTheme,
@@ -3756,7 +3781,7 @@ function applyRendererSettings(
     // Fixed layout: single-page mode should scale to the page width so image-only
     // EPUBs do not look "shrunk inside a spread". Double-page mode still uses
     // fit-page to keep both pages fully visible inside the viewport.
-    renderer.setAttribute("zoom", isSinglePage ? "fit-width" : "fit-page");
+    renderer.setAttribute("zoom", settings.fixedLayoutFit ?? (isSinglePage ? "fit-width" : "fit-page"));
     renderer.setAttribute("zoom-factor", String(settings.fixedLayoutZoom ?? 1));
     if (view.book?.rendition) {
       view.book.rendition.spread = spreadMode;

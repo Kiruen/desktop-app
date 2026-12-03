@@ -42,7 +42,8 @@ export function labelScanParagraphs(canvas, quality) {
     }
     block.push(row);
   }
-  if (!blocks.length || blocks.length > 90) return { url: canvas.toDataURL("image/jpeg", quality), regions: [] };
+  const smallPrint = rows.length >= 6 && glyph < 9;
+  if (!blocks.length || blocks.length > 90) return { url: canvas.toDataURL("image/jpeg", quality), regions: [], smallPrint };
   const gutter = Math.max(32, Math.round(width * 0.055));
   const annotated = document.createElement("canvas");
   annotated.width = width + gutter;
@@ -62,6 +63,6 @@ export function labelScanParagraphs(canvas, quality) {
       w: (row.right - row.left + 1) / width, h: (row.bottom - row.top + 1) / height,
     }));
   });
-  try { return { url: annotated.toDataURL("image/jpeg", quality), regions }; }
+  try { return { url: annotated.toDataURL("image/jpeg", quality), regions, smallPrint }; }
   finally { annotated.width = annotated.height = 0; }
 }

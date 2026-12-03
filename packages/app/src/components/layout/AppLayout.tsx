@@ -300,7 +300,7 @@ export function AppLayout() {
   }, [readerTabs]);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-muted">
+    <div className="app-shell flex h-screen w-screen flex-col overflow-hidden bg-muted">
       <div
         data-tab-bar
         onMouseEnter={handleTabBarMouseEnter}
@@ -312,10 +312,10 @@ export function AppLayout() {
         <TabBar />
       </div>
       <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-        {!isReaderActive && <div className="h-8 shrink-0" />}
+        {!isReaderActive && <div className="home-tab-spacer h-8 shrink-0" />}
         {/* === Home layer (sidebar + content card) === */}
         <div
-          className="flex min-h-0 flex-1 w-full overflow-hidden"
+          className="library-layout flex min-h-0 flex-1 w-full overflow-hidden"
           style={{ display: !isReaderActive ? "flex" : "none" }}
         >
           <HomeSidebar />

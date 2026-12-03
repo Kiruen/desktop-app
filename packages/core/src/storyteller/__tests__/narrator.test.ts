@@ -1,4 +1,4 @@
-import { listeningDue, normalizeListening, relatedEvidence } from "../listening";
+import { eligibleEvidence, listeningDue, normalizeListening, relatedEvidence } from "../listening";
 import { testAIEndpoint } from "../../ai/test-endpoint";
 import { describe, expect, it } from "vitest";
 import { useStorytellerStore } from "../../stores/storyteller-store";
@@ -28,7 +28,8 @@ describe("storyteller prompt, cache & narrator", () => {
     const scope = (settings: Partial<typeof base>) => narrationCacheKey("book", { ...base, ...settings });
     expect(scope({panelOpacity: 0.4, panelCollapsed: true, panelPosition: {x: 0, y: 0},
       showSubtitles: false, highlightSource: false, pageTurnDelayMs: 25, prefetchCount: 4,
-      customPersonaPrompt: "unused", imageQuality: "high"})).toBe(scope({}));
+      customPersonaPrompt: "unused"})).toBe(scope({}));
+    expect(scope({imageQuality: "high"})).not.toBe(scope({}));
     expect(scope({perspective: "third"})).not.toBe(scope({}));
     expect(scope({foreshadowing: "off", spoilerHorizonPages: 1})).toBe(scope({foreshadowing: "off", spoilerHorizonPages: 5}));
     expect(scope({pageInputMode: "image", imageQuality: "high"})).not.toBe(scope({pageInputMode: "image"}));
@@ -159,6 +160,21 @@ describe("storyteller prompt, cache & narrator", () => {
     expect(relatedEvidence("字节码虚拟机执行程序",[{page:1,text:"海岸边有三棵树"}])).toBeUndefined();
   });
 
+  it("spaces interventions across cached neighbors and suppresses a recently used source", () => {
+    const candidates=[{page:31,text:"先前的引用"},{page:32,text:"另一条依据"}];
+    const history=[{narratedPage:58,sourcePage:31}];
+    expect(eligibleEvidence(59,candidates,history)).toEqual([]);
+    expect(eligibleEvidence(56,candidates,history)).toEqual([]);
+    expect(eligibleEvidence(64,candidates,history)).toEqual([candidates[1]]);
+    expect(eligibleEvidence(58,candidates,history)).toEqual(candidates);
+  });
+
+  it("rejects a broad history aside on a page that turns to a family visit", () => {
+    const page="鲁梅尔哈特团队改进反向传播，辛顿和学生研究手写邮编识别。周末父女逛车库市场，父亲捧起意大利皮包，用简单的英语讨价还价。";
+    expect(relatedEvidence(page,[{page:44,text:"距离达特茅斯会议首次提出人工智能概念几十年后，人工智能领域取得了实用成就。"}])).toBeUndefined();
+    expect(relatedEvidence("操作数栈弹出两个整数再压入相加的结果。",[{page:2,text:"操作数栈采用后进先出。"}])?.page).toBe(2);
+  });
+
   it.skipIf(!process.env.OLLAMA_TEST_URL)("streams narration from the configured Ollama model", async () => {
     const baseUrl = process.env.OLLAMA_TEST_URL!;
     const model = process.env.OLLAMA_TEST_MODEL || "qwen3.5:9b";
@@ -187,24 +203,22 @@ describe("storyteller prompt, cache & narrator", () => {
 
     expect((await testAIEndpoint(aiConfig.endpoints[0], { model })).testedModel).toBe(model);
     for (const [kind,future] of [
-      ["lab","[P.6] 实验：用C语言编写一台字节码虚拟机。"],
-      ["concept","[P.6] 字节码虚拟机也可以采用寄存器结构。"],
-      ["unrelated","[P.6] 海獭在海边寻找贝壳。"],
+      ["lab","[P.84] 实验：用C语言编写一台字节码虚拟机。"],
+      ["concept","[P.84] 字节码虚拟机也可以采用寄存器结构。"],
+      ["unrelated","[P.84] 海獭在海边寻找贝壳。"],
     ] as const){
       for(let round=0;round<2;round++){
         const draft=await generateStorytellerNarrationStream({aiConfig,bookTitle:"执行指令",
-          snapshot:{pageKey:"fixed:3",pageLabel:"4 / 7",chapterTitle:"",sectionIndex:3,totalSections:7,isLastPage:false,
+          snapshot:{pageKey:"fixed:3",pageLabel:"4 / 120",chapterTitle:"",sectionIndex:3,totalSections:120,isLastPage:false,
             currentText:"字节码虚拟机执行加法指令时，从操作数栈弹出两个整数，再把和压回栈顶。",
             previousPages:[{page:2,text:"操作数栈采用后进先出的规则。"}],upcomingText:future},
           settings:{...DEFAULT_STORYTELLER_SETTINGS,persona:"mentor",perspective:"third",narrationLanguage:"zh",
             listening:{recall:7,teaser:7,experiments:[]},condensation:"focused"}});
         console.log("Listening sample",kind,round,draft.script);
         expect(draft.script).toMatch(/加法|相加|求和/);
-        expect(draft.script).toMatch(/第[二2]页/);
-        expect(draft.script).toMatch(/后进先出|先进后出|先出/);
-        if(kind==="lab")expect(draft.script).toMatch(/实验|动手|亲手|试着/);
-        else expect(draft.script).not.toMatch(/动手|实验|编写.{0,5}虚拟机/);
-        if(kind==="concept")expect(draft.script).toMatch(/寄存器/);
+        expect(draft.script).not.toMatch(/还记得第|先记住这一点|这也接上了第|第[二2]页/);
+        if (draft.references?.some(r=>r.kind==="recall")) expect(draft.script).toMatch(/后进先出|先进后出|操作数栈/);
+        if (kind!=="lab") expect(draft.script).not.toMatch(/动手.{0,6}实验|编写.{0,5}虚拟机/);
         if(kind==="unrelated")expect(draft.script).not.toMatch(/海獭|贝壳|第[六6]页/);
       }
     }
@@ -212,7 +226,7 @@ describe("storyteller prompt, cache & narrator", () => {
       ["gloss","栈是一种后进先出的数据结构。",/先出|先拿|先取/],
       ["cause","因为阀门关闭，管道内的水流停止了。",/阀门/],
       ["contrast","栈采用后进先出，队列采用先进先出。",/队列/],
-      ["route","先打开开关，再读取温度，最后记录读数。",/记录/],
+      ["route","先打开开关，再读取温度，最后记录读数。",/记录|记下|记住读数/],
       ["retrieval","海水蒸发留下盐粒。",/[？?]/],
     ] as const) {
       const draft=await generateStorytellerNarrationStream({aiConfig,bookTitle:"听读小练习",

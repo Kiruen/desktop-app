@@ -1,4 +1,6 @@
 import {OcrQueue} from "./OcrQueue";
+import { HIGHLIGHT_COLOR_HEX } from "@app/core/types";
+import type { PdfTextSelection } from "@/lib/reader/pdf-edits";
 import { PdfTools } from "./PdfTools";
 import { ChatPanel } from "@/components/chat/ChatPanel";
 /**
@@ -52,6 +54,7 @@ import { FooterBar } from "./FooterBar";
 import { NotebookPanel } from "./NotebookPanel";
 import { ReaderToolbar } from "./ReaderToolbar";
 import { ResizeHandle } from "./ResizeHandle";
+import { pageHits, revealPdfHit, type SearchHit } from "@/lib/reader/search-results";
 import { SearchBar } from "./SearchBar";
 import { SelectionPopover } from "./SelectionPopover";
 import { StorytellerOverlay } from "./StorytellerOverlay";
@@ -65,7 +68,7 @@ const MAX_TRACKED_PAGE_DELTA = 20;
 const MAX_TRACKED_FRACTION_DELTA = 0.08;
 const INITIAL_PROGRESS_RESTORE_GUARD_MS = 1800;
 const PROGRAMMATIC_NAV_GUARD_MS = 1200;
-const FIXED_LAYOUT_ZOOM_MIN = 0.5;
+const FIXED_LAYOUT_ZOOM_MIN = 0.05;
 const FIXED_LAYOUT_ZOOM_MAX = 3;
 const FIXED_LAYOUT_ZOOM_STEP = 0.1;
 const INITIAL_LOCATION_CHAPTER_PREFIX = "chapter:";
@@ -78,8 +81,7 @@ const BOOK_IMPORT_FILTERS = [
 
 function normalizeFixedLayoutZoom(value: number): number {
   if (!Number.isFinite(value)) return 1;
-  const rounded = Math.round(value * 10) / 10;
-  return Math.min(FIXED_LAYOUT_ZOOM_MAX, Math.max(FIXED_LAYOUT_ZOOM_MIN, rounded));
+  return Math.min(FIXED_LAYOUT_ZOOM_MAX, Math.max(FIXED_LAYOUT_ZOOM_MIN, value));
 }
 
 function countReadableCharacters(doc: Document): number {
@@ -441,6 +443,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   useReadingSession(bookId, tabId);
 
   // Ref to FoliateViewer imperative handle
+  const pdfMarkRef = useRef<((kind: "highlight" | "underline" | "strike" | "note", selection: PdfTextSelection, color?: string) => void) | null>(null);
   const foliateRef = useRef<FoliateViewerHandle>(null);
 
   // Current section index for chapter translation
@@ -672,7 +675,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   const [showTranslation, setShowTranslation] = useState(false);
   const [translationText, setTranslationText] = useState("");
   const [translationPos, setTranslationPos] = useState({ x: 0, y: 0 });
-  const [searchResults, setSearchResults] = useState<number>(0);
+  const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
+  const [searchProgress, setSearchProgress] = useState<number | null>(null);
+  const [searchError, setSearchError] = useState("");
   const [searchIndex, setSearchIndex] = useState<number>(0);
   const [totalPages, setTotalPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(0);
@@ -1479,6 +1484,12 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   // --- Selection actions ---
   const handleHighlight = useCallback(
     (color: HighlightColor = viewSettings.defaultHighlightColor ?? "yellow") => {
+      if (selection?.pdf) {
+        updateReadSettings({ defaultHighlightColor: color });
+        pdfMarkRef.current?.("highlight", selection.pdf, HIGHLIGHT_COLOR_HEX[color]);
+        setSelection(null);
+        return;
+      }
       if (selection && selection.cfi) {
         updateReadSettings({ defaultHighlightColor: color });
         const existingHighlight = selection.highlightId
@@ -1543,6 +1554,11 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
 
   // Handle note button - open notebook panel with pending note
   const handleNote = useCallback(() => {
+    if (selection?.pdf) {
+      pdfMarkRef.current?.("note", selection.pdf);
+      setSelection(null);
+      return;
+    }
     if (selection && selection.cfi) {
       // Check if this selection is already highlighted
       const existingHighlight = highlights.find(
@@ -2573,97 +2589,68 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   }, [bookId, resetReaderTTSState]);
 
   // --- Search logic ---
-  const searchGeneratorRef = useRef<AsyncGenerator | null>(null);
-  const searchResultsListRef = useRef<Array<{ cfi: string; excerpt: string }>>([]);
-
-  const handleSearch = useCallback(
-    async (query: string) => {
-      // Clear previous search
-      foliateRef.current?.clearSearch();
-      searchResultsListRef.current = [];
-
-      if (!query.trim()) {
-        setSearchResults(0);
-        setSearchIndex(0);
-        return;
-      }
-
-      const gen = foliateRef.current?.search({ query });
-      if (!gen) {
-        setSearchResults(0);
-        setSearchIndex(0);
-        return;
-      }
-      searchGeneratorRef.current = gen;
-
-      // Collect results from the async generator
-      // foliate-js full-book search yields two formats:
-      //   - { progress: number }  (progress update, skip)
-      //   - { label, subitems: [{ cfi, excerpt }] }  (per-section results)
-      // Single-section search yields { cfi, excerpt } directly.
-      const results: Array<{ cfi: string; excerpt: string }> = [];
-      try {
-        for await (const result of gen) {
-          const r = result as
-            | {
-                cfi?: string;
-                excerpt?: string;
-                progress?: number;
-                subitems?: Array<{ cfi: string; excerpt: string }>;
-              }
-            | undefined;
-          if (!r) continue;
-
-          if (r.subitems) {
-            // Full-book search: per-section grouped results
-            for (const item of r.subitems) {
-              if (item.cfi) {
-                results.push({ cfi: item.cfi, excerpt: item.excerpt || "" });
-              }
-            }
-            // Incrementally update UI as results come in
-            searchResultsListRef.current = results;
-            setSearchResults(results.length);
-            if (results.length === 1) {
-              setSearchIndex(0);
-              navigateToCfi(results[0].cfi);
-            }
-          } else if (r.cfi) {
-            // Single-section search: flat results
-            results.push({ cfi: r.cfi, excerpt: r.excerpt || "" });
-          }
-          // Skip progress-only events ({ progress: number })
+  const searchRequest = useRef(0);
+  const searchNavigation = useRef(0);
+  const clearMatches = useCallback(() => {
+    searchRequest.current++;
+    searchNavigation.current++;
+    for (const {doc} of foliateRef.current?.getPageDocuments() ?? []) {
+      (doc.defaultView as (Window & typeof globalThis) | null)?.CSS.highlights?.delete("reader-match");
+    }
+    foliateRef.current?.clearSearch();
+    setSearchHits([]); setSearchIndex(-1); setSearchProgress(null); setSearchError("");
+  }, []);
+  useEffect(() => { if (!showSearch) clearMatches(); }, [showSearch, clearMatches]);
+  useEffect(() => () => {searchRequest.current++; searchNavigation.current++;}, [bookId]);
+  const selectSearchHit = async (index: number) => {
+    const hit = searchHits[index], viewer = foliateRef.current;
+    if (!hit || !viewer) return;
+    const ticket = ++searchNavigation.current;
+    setSearchIndex(index);
+    if (hit.page === undefined) { if (hit.cfi) navigateToCfi(hit.cfi); return; }
+    for (const {doc} of viewer.getPageDocuments()) (doc.defaultView as (Window & typeof globalThis) | null)?.CSS.highlights?.delete("reader-match");
+    await viewer.goToIndex(hit.page);
+    for (let attempt=0; attempt<40 && ticket === searchNavigation.current; attempt++) {
+      const doc = viewer.getPageDocuments().find(item => item.index === hit.page)?.doc;
+      if (doc && revealPdfHit(doc,hit)) break;
+      await new Promise(resolve => setTimeout(resolve,50));
+    }
+  };
+  const handleSearch = useCallback(async (query: string) => {
+    clearMatches();
+    const viewer = foliateRef.current, ticket = searchRequest.current;
+    if (!viewer || !query.trim()) return;
+    setSearchProgress(0);
+    // Wait for typing to settle. Invalidate the previous request immediately.
+    await new Promise(resolve => setTimeout(resolve,180));
+    if (ticket !== searchRequest.current) return;
+    const hits: SearchHit[] = [];
+    let lastUpdate = 0;
+    const publish = (progress:number) => {
+      if (performance.now()-lastUpdate < 80) return;
+      lastUpdate=performance.now(); setSearchHits(hits.slice()); setSearchProgress(progress);
+    };
+    try {
+      if (bookFormat === "PDF") {
+        for (let index=0;index<totalPages;index++) {
+          const text=await viewer.readAgentPage(index);
+          if (ticket !== searchRequest.current) return;
+          hits.push(...pageHits(text,query,index));
+          publish((index+1)/totalPages);
         }
-      } catch {
-        // Generator may be interrupted by a new search
+      } else {
+        const stream=viewer.search({query});
+        if (stream) for await (const event of stream) {
+          if (ticket !== searchRequest.current) return;
+          if (!event || typeof event !== "object") continue;
+          const group=event as {label?:string; progress?:number; subitems?: {cfi:string;excerpt:SearchHit["excerpt"]}[]};
+          if (group.subitems) for (const item of group.subitems) hits.push({...item,section:group.label ?? ""});
+          publish(group.progress ?? 0);
+        }
       }
-
-      searchResultsListRef.current = results;
-      setSearchResults(results.length);
-      if (results.length > 0 && searchResultsListRef.current.length <= results.length) {
-        setSearchIndex(0);
-        navigateToCfi(results[0].cfi);
-      }
-    },
-    [navigateToCfi, setSearchResults, setSearchIndex],
-  );
-
-  const navigateSearchResult = useCallback(
-    (direction: "next" | "prev") => {
-      const results = searchResultsListRef.current;
-      if (results.length === 0) return;
-
-      setSearchIndex((prev) => {
-        const next =
-          direction === "next"
-            ? (prev + 1) % results.length
-            : (prev - 1 + results.length) % results.length;
-        navigateToCfi(results[next].cfi);
-        return next;
-      });
-    },
-    [navigateToCfi],
-  );
+    } catch (error) { if (ticket === searchRequest.current) setSearchError(String(error)); }
+    if (ticket === searchRequest.current) {setSearchHits(hits); setSearchProgress(null);}
+  }, [clearMatches,bookFormat,totalPages]);
 
   const handleNavigateToCitation = useCallback(
     (citation: CitationPart) => {
@@ -2793,15 +2780,10 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
         {showSearch && (
           <SearchBar
             onSearch={handleSearch}
-            onNext={() => navigateSearchResult("next")}
-            onPrev={() => navigateSearchResult("prev")}
-            onClose={() => {
-              setShowSearch(false);
-              setSearchResults(0);
-              setSearchIndex(0);
-              foliateRef.current?.clearSearch();
-            }}
-            resultCount={searchResults}
+            onSelect={index => void selectSearchHit(index)}
+            onClose={() => setShowSearch(false)}
+            onStop={() => {searchRequest.current++; setSearchProgress(null);}}
+            hits={searchHits} progress={searchProgress} error={searchError}
             currentIndex={searchIndex}
           />
         )}
@@ -2930,6 +2912,10 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                 currentColor={selection.color as HighlightColor | undefined}
                 defaultColor={viewSettings.defaultHighlightColor ?? "yellow"}
                 isPdf={bookFormat === "PDF"}
+                onMarkup={kind => {
+                  if (selection.pdf) pdfMarkRef.current?.(kind, selection.pdf);
+                  setSelection(null);
+                }}
                 onHighlight={handleHighlight}
                 onRemoveHighlight={handleRemoveHighlight}
                 onNote={handleNote}
@@ -2954,7 +2940,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
             )}
           </div>
 
-          {isFixedLayout && book?.filePath && bookFormat === "PDF" && <PdfTools key={bookId}
+          {isFixedLayout && book?.filePath && bookFormat === "PDF" && <PdfTools key={bookId} tabId={tabId} selectionActions={pdfMarkRef} dismissSelection={() => setSelection(null)}
             viewer={foliateRef} bookId={bookId} path={book.filePath} page={currentPage} total={totalPages}
             zoom={fixedLayoutZoom} changeZoom={handleFixedLayoutZoomChange} spread={isDoublePage}
             toggleOutline={handleToggleToc} toggleSearch={handleToggleSearch} />}
@@ -2988,6 +2974,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
             fixedLayoutZoomMax={FIXED_LAYOUT_ZOOM_MAX}
             fixedLayoutZoomStep={FIXED_LAYOUT_ZOOM_STEP}
             onFixedLayoutZoomChange={handleFixedLayoutZoomChange}
+            onFixedLayoutFit={fit => updateReadSettings({ fixedLayoutFit: fit, fixedLayoutZoom: 1 })}
             isPinned={isToolbarPinned}
             onTogglePinned={() => setIsToolbarPinned((prev) => !prev)}
             onMouseEnter={handleMouseEnter}
@@ -3029,7 +3016,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
             onPlayPause={storyteller.handlePlayPause}
             onPrevPage={storyteller.handlePrevPage}
             onNextPage={storyteller.handleNextPage}
-            onReplayPage={storyteller.handleReplayPage}
+            seekSentence={storyteller.seekSentence} onReplayPage={storyteller.handleReplayPage}
             onClearPageCache={storyteller.handleClearCurrentPageCache}
             onClearAllCache={storyteller.handleClearAllBookCache}
             onClearMemory={storyteller.handleClearMemory}

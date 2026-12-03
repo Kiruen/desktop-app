@@ -6,7 +6,7 @@ import { useAppStore } from "@/stores/app-store";
 import { useNotebookStore } from "@/stores/notebook-store";
 import { useReaderStore } from "@/stores/reader-store";
 import type { ChapterTranslationState } from "@app/core/hooks";
-import { generateId } from "@app/core/utils";
+import { toggleReaderBookmark } from "@/lib/reader/bookmark";
 import {
   ArrowLeft,
   BookOpenText,
@@ -23,9 +23,10 @@ import {
   Undo,
   ZoomIn,
   ZoomOut,
+  Scan,
+  MoveHorizontal,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { ChapterTranslationMenu } from "./ChapterTranslationBar";
 import type { TOCItem } from "./FoliateViewer";
 
@@ -56,6 +57,7 @@ interface ReaderToolbarProps {
   fixedLayoutZoomMin?: number;
   fixedLayoutZoomMax?: number;
   fixedLayoutZoomStep?: number;
+  onFixedLayoutFit?: (fit: "fit-page" | "fit-width") => void;
   onFixedLayoutZoomChange?: (zoom: number) => void;
   isPinned?: boolean;
   onTogglePinned?: () => void;
@@ -92,6 +94,7 @@ export function ReaderToolbar({
   fixedLayoutZoomMax = 3,
   fixedLayoutZoomStep = 0.1,
   onFixedLayoutZoomChange,
+  onFixedLayoutFit,
   isPinned = false,
   onTogglePinned,
   onMouseEnter,
@@ -106,8 +109,6 @@ export function ReaderToolbar({
   const { isOpen: isNotebookOpen, toggleNotebook } = useNotebookStore();
 
   const bookmarks = useAnnotationStore((s) => s.bookmarks);
-  const addBookmark = useAnnotationStore((s) => s.addBookmark);
-  const removeBookmark = useAnnotationStore((s) => s.removeBookmark);
 
   const currentCfi = tab?.currentCfi || "";
   const bookId = tab?.bookId || "";
@@ -118,25 +119,7 @@ export function ReaderToolbar({
   const canZoomIn = fixedLayoutZoom < fixedLayoutZoomMax - 0.001;
   const canResetZoom = Math.abs(fixedLayoutZoom - 1) > 0.001;
 
-  const handleToggleBookmark = () => {
-    if (!currentCfi || !bookId) return;
-    if (isBookmarked && existingBookmark) {
-      removeBookmark(existingBookmark.id);
-      toast.success(t("bookmarks.removed"));
-    } else {
-      const snippet = getPageSnippet?.() || "";
-      const label = snippet ? snippet.slice(0, 80) : undefined;
-      addBookmark({
-        id: generateId(),
-        bookId,
-        cfi: currentCfi,
-        label,
-        chapterTitle: tab?.chapterTitle || undefined,
-        createdAt: Date.now(),
-      });
-      toast.success(t("bookmarks.added"));
-    }
-  };
+  const handleToggleBookmark = () => toggleReaderBookmark(tabId, getPageSnippet?.());
 
   if (!tab) return null;
 
@@ -237,6 +220,14 @@ export function ReaderToolbar({
             className="mx-0.5 flex h-7 items-center gap-0.5 rounded-sm border border-border/50 bg-muted/40 px-0.5"
             aria-label={t("reader.pdfZoom")}
           >
+            <Button variant="ghost" size="icon" className="h-6 w-6"
+              title={t("reader.fitPage")} aria-label={t("reader.fitPage")} onClick={() => onFixedLayoutFit?.("fit-page")}>
+              <Scan className="h-3.5 w-3.5" />
+            </Button>
+            <Button variant="ghost" size="icon" className="h-6 w-6"
+              title={t("reader.fitWidth")} aria-label={t("reader.fitWidth")} onClick={() => onFixedLayoutFit?.("fit-width")}>
+              <MoveHorizontal className="h-3.5 w-3.5" />
+            </Button>
             <Button
               variant="ghost"
               size="icon"

@@ -1,0 +1,22 @@
+services:
+  voice:
+    image: ${VOICE_IMAGE:-local/reading-voice:cuda11}
+    restart: unless-stopped
+    working_dir: /service
+    command: ["-m", "uvicorn", "service:app", "--host", "0.0.0.0", "--port", "8880"]
+    environment:
+      LD_LIBRARY_PATH: /cuda11:/cudnn:/usr/local/nvidia/lib64
+    volumes:
+      - ./service.py:/service/service.py:ro
+      - ./voices.json:/service/voices.json:ro
+      - ./kokoro-multi-lang-v1_1:/model:ro
+      - /usr/local/cuda-11.8/lib64:/cuda11:ro
+      - ./cudnn8:/cudnn:ro
+    ports: ["${VOICE_BIND:-127.0.0.1}:8880:8880"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]

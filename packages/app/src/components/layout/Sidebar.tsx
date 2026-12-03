@@ -42,6 +42,7 @@ export function HomeSidebar() {
   } = useLibraryStore();
   const setShowSettings = useAppStore((s) => s.setShowSettings);
   const [isSearchVisible, setIsSearchVisible] = useState(false);
+  const [compactNavOpen, setCompactNavOpen] = useState(false);
   const [isLibraryExpanded, setIsLibraryExpanded] = useState(true);
   const [isAddingTag, setIsAddingTag] = useState(false);
   const [newTagName, setNewTagName] = useState("");
@@ -51,7 +52,19 @@ export function HomeSidebar() {
   const newTagInputRef = useRef<HTMLInputElement>(null);
 
   return (
-    <aside className="z-40 flex h-full min-h-0 w-48 shrink-0 select-none flex-col overflow-hidden">
+    <aside className="library-sidebar z-40 flex h-full min-h-0 w-48 shrink-0 select-none flex-col overflow-hidden" data-expanded={compactNavOpen}>
+      <button
+        type="button"
+        className="library-nav-toggle"
+        aria-controls="library-navigation"
+        aria-expanded={compactNavOpen}
+        onClick={() => setCompactNavOpen((open) => !open)}
+      >
+        <BookOpen size={16} />
+        <span>{t("sidebar.library")}</span>
+        <ChevronDown size={14} />
+      </button>
+      <div id="library-navigation" className="flex min-h-0 flex-1 flex-col">
       <div className="px-2 pt-2">
         {isSearchVisible ? (
           <div className="flex w-full items-center gap-1.5 rounded-lg bg-muted px-2.5 py-1.5 transition-colors">
@@ -118,6 +131,7 @@ export function HomeSidebar() {
               }`}
               onClick={() => {
                 setActiveTag("");
+                setCompactNavOpen(false);
                 setActiveGroupId("");
                 setActiveTab("home");
               }}
@@ -139,6 +153,7 @@ export function HomeSidebar() {
                     }`}
                     onClick={() => {
                       setActiveGroupId(group.id);
+                      setCompactNavOpen(false);
                       setActiveTab("home");
                     }}
                     onContextMenu={(e) => {
@@ -215,6 +230,7 @@ export function HomeSidebar() {
                               }`}
                               onClick={() => {
                                 setActiveTag(tag);
+                                setCompactNavOpen(false);
                                 setActiveTab("home");
                               }}
                             >
@@ -286,6 +302,7 @@ export function HomeSidebar() {
               }`}
               onClick={() => {
                 setActiveTag("__uncategorized__");
+                setCompactNavOpen(false);
                 setActiveTab("home");
               }}
             >
@@ -348,11 +365,15 @@ export function HomeSidebar() {
           id="tour-settings"
           type="button"
           className="relative flex w-full items-center gap-2 rounded-md p-1 py-1 text-left text-muted-foreground text-sm hover:bg-muted hover:text-foreground"
-          onClick={() => setShowSettings(true)}
+          onClick={() => {
+            setCompactNavOpen(false);
+            setShowSettings(true);
+          }}
         >
           <Settings size={16} className="shrink-0" />
           <span className="text-sm">{t("common.settings")}</span>
         </button>
+      </div>
       </div>
     </aside>
   );
