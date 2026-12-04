@@ -51,8 +51,10 @@ pub async fn local_http_fetch(
     method: String,
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
+    body_text: Option<String>,
     on_event: Channel<LocalHttpStreamEvent>,
 ) -> Result<(), String> {
+    let body = body_text.map(String::into_bytes).or(body);
     let (cancel, cancelled) = oneshot::channel();
     state.0.lock().unwrap().insert(request_id.clone(), cancel);
     let result = tokio::select! {

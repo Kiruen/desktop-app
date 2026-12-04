@@ -87,6 +87,20 @@ describe("useTTSStore — re-speak on synth change (#370)", () => {
     vi.useRealTimers();
   });
 
+  it("retries the actual missing sentence after a prefetched segment fails", () => {
+    useTTSStore.getState().play(["已播完。","需重试。","随后。"]);
+    systemPlayer.onPreparation?.("synthesizing", 1);
+    expect(useTTSStore.getState()).toMatchObject({playState:"loading", currentChunkIndex:1, activeSentence:""});
+    systemPlayer.onError?.(new Error("HTTP 503"),1);
+    const failed = useTTSStore.getState();
+    expect(failed).toMatchObject({playbackPhase:"error",currentChunkIndex:1,lastError:"HTTP 503"});
+    failed.jumpToChunk(failed.currentChunkIndex);
+    expect(systemPlayer.speak.mock.lastCall?.[0]).toEqual(["需重试。","随后。"]);
+    expect(useTTSStore.getState().lastError).toBeNull();
+    systemPlayer.onChunkChange?.(0,2);
+    expect(useTTSStore.getState().currentChunkIndex).toBe(1);
+  });
+
   it("dashscope: re-speaks from current sentence with new voice after debounce", () => {
     startDashScope("Cherry");
     expect(dashscopePlayer.speak).toHaveBeenCalledTimes(1);

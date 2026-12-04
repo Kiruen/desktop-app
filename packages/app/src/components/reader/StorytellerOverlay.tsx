@@ -1,4 +1,7 @@
+import { StoryImages } from "./StoryImages";
+import { SpeechVoicePicker } from "./SpeechVoicePicker";
 import { toast } from "sonner";
+import { usePlaybackHistory } from "@/lib/reader/playback-history";
 import {PromptManagement} from "../settings/PromptManagement";
 import {StoryGuide} from "./StoryGuide";
 import {StoryCache} from "./StoryCache";
@@ -50,13 +53,13 @@ import {
   Brain,
   ChevronDown,
   ChevronUp,
-  Eraser,
   FileText,
   Loader2,
   Minus,
   Pause,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   SkipBack,
   SkipForward,
@@ -80,9 +83,11 @@ export type StorytellerPhase =
 export interface StorytellerOverlayProps {
   visible: boolean;
   bookId: string;
+  chapterTitle?: string;
   phase: StorytellerPhase;
   pageLabel: string;
   speechSegments: string[];
+  isGeneratingScript: boolean;
   currentChunkIndex: number;
   cliffhangerNote?: string;
   promptPreview: StorytellerPromptPreview | null;
@@ -106,9 +111,11 @@ export interface StorytellerOverlayProps {
 export function StorytellerOverlay({
   visible,
   bookId,
+  chapterTitle,
   phase,
   pageLabel,
   speechSegments,
+  isGeneratingScript,
   currentChunkIndex,
   cliffhangerNote,
   promptPreview,
@@ -139,10 +146,27 @@ export function StorytellerOverlay({
   );
 
   const activeSentence = useTTSStore((s) => s.activeSentence);
+  const playbackEntries = usePlaybackHistory(state => state.entries);
+  const playbackPhase = useTTSStore((s) => s.playbackPhase);
   const ttsConfig = useTTSStore((s) => s.config);
   const updateTTSConfig = useTTSStore((s) => s.updateConfig);
 
   const panelRef = useRef<HTMLDivElement>(null);
+  const subtitleScale = settings.subtitleScale ?? 1;
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    const resize = (event: WheelEvent) => {
+      if (!event.ctrlKey || !event.deltaY || !(event.target as Element)?.closest("[data-subtitle-card]")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 300 : 1);
+      const current = useStorytellerStore.getState().settings.subtitleScale ?? 1;
+      updateSettings({subtitleScale: current * Math.exp(-Math.max(-160, Math.min(160, pixels)) * 0.0018)});
+    };
+    panel.addEventListener("wheel", resize, {passive: false});
+    return () => panel.removeEventListener("wheel", resize);
+  }, [visible, updateSettings]);
   type Position = { x: number; y: number };
   const drag = useRef<{ clientX: number; clientY: number; position: Position } | null>(null);
   const [dragPosition, setDragPosition] = useState<Position | null>(null);
@@ -210,8 +234,13 @@ export function StorytellerOverlay({
           ? t("storyteller.personaMentor")
           : t("storyteller.personaCustom");
 
-  const miniSubtitle = settings.showSubtitles && (phase === "playing" || phase === "paused")
-    ? activeSentence : undefined;
+  const latestScript = speechSegments[speechSegments.length - 1];
+  const miniSubtitle = settings.showSubtitles
+    ? (isGeneratingScript && latestScript) ||
+      ((phase === "playing" || phase === "paused") ? activeSentence : undefined) ||
+      latestScript
+    : undefined;
+  const scriptStatus = isGeneratingScript && (zh ? "讲稿生成中…" : "Generating script…");
 
   const physical = pageLabel.match(/^(\d+)\s*\/\s*(\d+)$/);
   const statusText =
@@ -220,7 +249,7 @@ export function StorytellerOverlay({
       : phase === "turning"
         ? (i18n.language.startsWith("zh") ? "正在翻页…" : "Turning page…")
         : phase === "playing"
-          ? t("storyteller.playing")
+          ? t(isPlaying ? "storyteller.playing" : playbackPhase === "decoding" ? "storyteller.decodingAudio" : playbackPhase === "starting" ? "storyteller.startingAudio" : "storyteller.waitingAudio")
           : phase === "paused"
             ? t("storyteller.paused")
             : phase === "completed"
@@ -234,7 +263,7 @@ export function StorytellerOverlay({
 
   return (
     <TooltipProvider delayDuration={250}>
-      <div className="pointer-events-none absolute inset-2 bottom-10 z-[55]">
+      <div className="pointer-events-none absolute inset-2 bottom-10 z-[45]">
       <div ref={panelRef} data-story-panel=""             onPointerDown={event => {
               if (event.button !== 0 || !event.isPrimary) return;
               const target = event.target as Element;
@@ -251,11 +280,11 @@ export function StorytellerOverlay({
             onLostPointerCapture={() => { drag.current = null; setDragPosition(null); }}
  className={cn("absolute flex max-h-full max-w-full flex-col items-center gap-1.5",
         settings.panelCollapsed ? (miniSubtitle ? "w-[min(27rem,100%)]" : "w-max") : "w-[min(48rem,100%)]")}
-        style={{ left: position.x * 100 + "%", top: position.y * 100 + "%",
+        style={{ width: settings.panelCollapsed ? undefined : `min(100%, ${Math.max(18, 48 * subtitleScale)}rem)`, left: position.x * 100 + "%", top: position.y * 100 + "%",
           transform: "translate(" + (-position.x * 100) + "%," + (-position.y * 100) + "%)",
           opacity: settings.panelOpacity }}>
-        <div data-drag-surface="" className={cn("touch-none pointer-events-auto border border-border/60 bg-background/95 px-2 py-0.5 text-xs shadow", miniSubtitle ? "w-full rounded-2xl" : "rounded-full")}>
-          <div className="flex items-center justify-center gap-1">
+        <div data-drag-surface="" className={cn("touch-none pointer-events-auto border border-border/60 bg-background/95 px-2 py-0.5 text-xs shadow", miniSubtitle ? "w-full rounded-2xl" : "rounded-2xl")}>
+          <div className="flex flex-wrap items-center justify-center gap-1">
           <button data-panel-grip="" type="button" aria-label={t("storyteller.movePanel")} title={t("storyteller.movePanel")}
             className="touch-none cursor-grab rounded p-1 active:cursor-grabbing"
             onKeyDown={event => {
@@ -264,8 +293,8 @@ export function StorytellerOverlay({
                 updateSettings({ panelPosition: { x: clamp(position.x + offset[0]), y: clamp(position.y + offset[1]) } }); }
             }}><GripHorizontal size={16} /></button>
           <StoryGuide zh={zh}/>
-          {settings.panelCollapsed && <><span>{pageLabel} · {statusText}</span><StoryCache book={bookId} hit={isCurrentFromCache}/><Button size="icon" variant="ghost" className="h-7 w-7"
-            aria-label={t(isPlaying ? "storyteller.paused" : "storyteller.playing")} onClick={onPlayPause}>
+          {settings.panelCollapsed && <><span className="whitespace-nowrap">{pageLabel} · {scriptStatus || statusText}</span><StoryCache book={bookId} hit={isCurrentFromCache} clearAll={onClearAllCache}/><Button size="icon" variant="ghost" className="h-7 w-7 shrink-0"
+            aria-label={t(isBusy || isPlaying ? "tts.pauseShort" : "tts.playShort")} onClick={onPlayPause}>
             {isPlaying ? <Pause size={15}/> : <Play size={15}/>}</Button></>}
           <button className="rounded p-1" type="button" aria-expanded={!settings.panelCollapsed}
             title={t(settings.panelCollapsed ? "storyteller.expandPanel" : "storyteller.collapsePanel")}
@@ -284,20 +313,38 @@ export function StorytellerOverlay({
         {!settings.panelCollapsed && <>
         {/* Live Storyteller Subtitle / Teleprompter Card */}
         {settings.showSubtitles && (
-          <div data-drag-surface="" className="pointer-events-auto w-full max-w-3xl rounded-2xl border border-border/60 bg-background/92 px-4 py-2.5 shadow-lg backdrop-blur-md transition-all">
-            <div data-drag-surface="" className="touch-none cursor-grab mb-1.5 flex items-center justify-between gap-2 text-[11px]">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 font-medium text-amber-600 dark:text-amber-400">
-                  <Sparkles className="h-3 w-3" />
+          <div data-subtitle-card="" data-drag-surface="" className="pointer-events-auto w-full rounded-2xl border border-border/60 bg-background/92 px-4 py-2.5 shadow-lg backdrop-blur-md transition-all">
+            <div data-drag-surface="" className="touch-none cursor-grab mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px]">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-amber-500/12 px-2 py-0.5 font-medium text-amber-600 dark:text-amber-400">
+                  <Sparkles className="h-3 w-3 shrink-0" />
                   {personaLabel}
                 </span>
                 {pageLabel && (
-                  <span className="rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground tabular-nums">
+                  <span className="shrink-0 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground tabular-nums">
                     {pageLabel}
                   </span>
                 )}
-                <StoryCache book={bookId} hit={isCurrentFromCache}/>
-                <span className="truncate text-muted-foreground">{statusText}</span>
+                <StoryCache book={bookId} hit={isCurrentFromCache} clearAll={onClearAllCache}/>
+                <span data-story-status={phase} data-audio-phase={playbackPhase} className="max-w-full whitespace-nowrap truncate text-muted-foreground">{statusText}</span>
+                {scriptStatus && phase !== "preparing" && <span className="max-w-full whitespace-nowrap truncate text-muted-foreground">{scriptStatus}</span>}
+                {chapterTitle && (
+                  <span
+                    className="hidden max-w-[14rem] truncate rounded-full bg-muted/60 px-2 py-0.5 text-[10px] text-muted-foreground md:inline-block"
+                    title={chapterTitle}
+                  >
+                    {chapterTitle}
+                  </span>
+                )}
+                {speechSegments.length > 0 && (
+                  <span className="shrink-0 whitespace-nowrap rounded-full bg-muted/60 px-2 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+                    {(() => {
+                      const cur = Math.min(Math.max(currentChunkIndex, 0) + 1, speechSegments.length);
+                      const pct = Math.round((cur / speechSegments.length) * 100);
+                      return zh ? `第 ${cur}/${speechSegments.length} 句 · ${pct}%` : `${cur}/${speechSegments.length} · ${pct}%`;
+                    })()}
+                  </span>
+                )}
                 {cliffhangerNote && (
                   <span
                     className="hidden items-center gap-1 truncate rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary sm:inline-flex"
@@ -308,7 +355,7 @@ export function StorytellerOverlay({
                 )}
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="ml-auto flex shrink-0 items-center gap-1.5">
                 {isPrefetchingNext && (
                   <span className="text-[10px] text-muted-foreground/70">
                     {t("storyteller.prefetching")}
@@ -334,14 +381,15 @@ export function StorytellerOverlay({
               </div>
             </div>
 
-            {errorMessage ? (
+            {errorMessage && (
               <p className="text-xs leading-relaxed text-destructive">{errorMessage}</p>
-            ) : speechSegments.length > 0 ? (
+            )}
+            {speechSegments.length > 0 ? (
               <div
                 className={cn(
                   "overflow-y-auto pr-1 text-[13px] leading-relaxed transition-all",
-                  subtitlesExpanded ? "max-h-36" : "max-h-16",
                 )}
+                style={{ maxHeight: "min(50vh, " + ((subtitlesExpanded ? 9 : 4) * subtitleScale) + "rem)" }}
               >
                 {speechSegments.map((sentence, idx) => {
                   const isActive = idx === safeChunkIndex && (isPlaying || phase === "paused");
@@ -365,7 +413,7 @@ export function StorytellerOverlay({
                   );
                 })}
               </div>
-            ) : (
+            ) : !errorMessage && (
               <p className="text-xs italic text-muted-foreground/80">
                 {phase === "preparing" ? t("storyteller.preparing") : t("storyteller.waitingText")}
               </p>
@@ -374,12 +422,12 @@ export function StorytellerOverlay({
         )}
 
         {/* Main Floating Control Dock */}
-        <div data-drag-surface="" className="touch-none cursor-grab pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-2 rounded-full border border-border/70 bg-background/95 px-3 py-1.5 shadow-xl backdrop-blur-md">
-          {/* Left: Storyteller badge + Memory & Cache popover + Prompt Inspector */}
-          <div className="flex items-center gap-0.5">
-            <div className="hidden items-center gap-1.5 pl-1 pr-1 sm:flex">
+        <div data-drag-surface="" className="touch-none cursor-grab pointer-events-auto flex w-full max-w-2xl flex-wrap items-center justify-center sm:justify-between gap-x-2 gap-y-1 rounded-2xl border border-border/70 bg-background/95 px-2.5 py-1.5 shadow-xl backdrop-blur-md">
+          {/* Left: Storyteller badge + Memory & Cache popover + Prompt Inspector + Copy */}
+          <div className="flex flex-wrap items-center justify-center gap-0.5">
+            <div className={`shrink-0 items-center gap-1.5 px-1 ${zh ? "flex" : "hidden sm:flex"}`}>
               <BookOpenText className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-              <span className="text-xs font-semibold text-foreground">
+              <span className="shrink-0 whitespace-nowrap text-xs font-semibold text-foreground">
                 {t("storyteller.title")}
               </span>
             </div>
@@ -419,7 +467,7 @@ export function StorytellerOverlay({
                           className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-destructive"
                           onClick={onClearAllCache}
                         >
-                          <Eraser className="h-3 w-3" />
+                          <Trash2 className="h-3 w-3" />
                           {t("storyteller.clearAllCache")}
                         </Button>
                       )}
@@ -458,15 +506,15 @@ export function StorytellerOverlay({
               <PopoverContent
                 align="start"
                 side="top"
-                className="z-[80] max-h-[min(70vh,var(--radix-popover-content-available-height))] w-[min(420px,var(--radix-popover-content-available-width))] overflow-y-auto p-3.5"
+                className="z-[80] max-h-[min(72vh,var(--radix-popover-content-available-height))] w-[min(460px,var(--radix-popover-content-available-width))] overflow-y-auto p-4"
               >
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between border-b border-border/50 pb-2">
+                <div className="space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2.5">
                     <h4 className="text-xs font-semibold text-foreground">
                       {t("storyteller.promptTitle")}
                     </h4>
                     {promptPreview && (
-                      <span className="text-[10px] text-muted-foreground tabular-nums">
+                      <span className="rounded-full bg-muted/70 px-2 py-0.5 text-[10px] tabular-nums text-muted-foreground">
                         {promptPreview.fromCache
                           ? t("storyteller.promptStatsCached", {
                               chars: promptPreview.estimatedInputChars,
@@ -481,63 +529,108 @@ export function StorytellerOverlay({
                     )}
                   </div>
 
+                  <details className="group rounded-xl border border-border/60 bg-muted/20 text-xs">
+                    <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 font-medium text-foreground hover:bg-muted/30">
+                      <span>{zh ? "本书最近的播放记录" : "Recent playback for this book"}</span>
+                      <span className="text-[10px] tabular-nums text-muted-foreground">
+                        {playbackEntries.filter(entry => entry.book === bookId).length}
+                      </span>
+                    </summary>
+                    <ol className="max-h-48 space-y-2 overflow-auto border-t border-border/50 px-3 py-2">
+                      {playbackEntries.filter(entry => entry.book === bookId).length === 0 ? (
+                        <li className="text-[11px] text-muted-foreground">{zh ? "暂无播放记录" : "No playback records yet"}</li>
+                      ) : playbackEntries.filter(entry => entry.book === bookId).map(entry => {
+                        const timings = [
+                          [zh ? "取得书页" : "Page ready", entry.sourceMs],
+                          [zh ? "本机请求排队" : "Client queue", entry.queuedMs],
+                          [zh ? "讲稿首句" : "First sentence", entry.firstSentenceMs],
+                          [zh ? "音频起播" : "Audio started", entry.firstAudioMs],
+                          [zh ? "播完本页" : "Audio completed", entry.endedMs],
+                        ] as const;
+                        return <li key={entry.id} className="border-t border-border/40 pt-1.5 first:border-t-0 first:pt-0">
+                          <div className="font-medium text-foreground">{new Date(entry.started).toLocaleTimeString()} · {entry.page || "…"} {entry.cacheHit && <span className="ml-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] text-emerald-600 dark:text-emerald-400">{zh ? "缓存命中" : "Cached"}</span>}</div>
+                          <div className="mt-0.5 text-[11px] text-muted-foreground">{timings.filter(([,ms]) => ms != null).map(([label,ms]) => label + " " + ms + " ms").join(" · ")}</div>
+                          {entry.error && <div className="mt-0.5 text-[11px] text-destructive">{entry.sentence && (zh ? "第 " + entry.sentence + " 句 · " : "Sentence " + entry.sentence + " · ")}{entry.error}</div>}
+                        </li>;
+                      })}
+                    </ol>
+                  </details>
+
                   {!promptPreview ? (
-                    <p className="text-xs text-muted-foreground">{t("storyteller.promptEmpty")}</p>
+                    <p className="rounded-xl border border-dashed border-border/60 bg-muted/15 px-3 py-2.5 text-xs text-muted-foreground">{t("storyteller.promptEmpty")}</p>
                   ) : (
                     <>
                       {promptPreview.imageCount > 0 && (
-                        <div className="space-y-1.5">
+                        <div className="space-y-2 rounded-xl border border-border/60 bg-muted/20 p-2.5">
                           <div className="text-[11px] font-medium text-foreground">
                             {t("storyteller.promptImages", {
                               count: promptPreview.imageCount,
                               kb: Math.max(1, Math.round(promptPreview.imageBytesApprox / 1024)),
                             })}
                           </div>
-                          {currentPageImages.length > 0 && (
-                            <div className="flex gap-2 overflow-x-auto pb-1">
-                              {currentPageImages.map((src, idx) => (
-                                <img
-                                  key={`${src.length}-${src.slice(-24)}`}
-                                  src={src}
-                                  alt={`Page ${idx + 1}`}
-                                  className="h-24 w-auto rounded border border-border/60 object-contain"
-                                />
-                              ))}
-                            </div>
-                          )}
+                          <StoryImages group={promptPreview.imageGroup} inline={currentPageImages} count={promptPreview.imageCount} />
                         </div>
                       )}
 
-                      <div className="space-y-1">
-                        <div className="text-[11px] font-medium text-muted-foreground">
-                          {t("storyteller.promptSystem")}
+                      <div className="overflow-hidden rounded-xl border border-border/60 bg-muted/20">
+                        <div className="flex items-center justify-between border-b border-border/40 bg-muted/40 px-2.5 py-1.5">
+                          <span className="text-[11px] font-medium text-foreground">
+                            {t("storyteller.promptSystem")}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-5 w-5 rounded text-muted-foreground hover:text-foreground"
+                            title={zh ? "复制系统提示词" : "Copy system prompt"}
+                            onClick={() => void navigator.clipboard?.writeText(promptPreview.systemPrompt)}
+                          >
+                            <Copy className="h-3 w-3" />
+                          </Button>
                         </div>
-                        <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border/50 bg-muted/40 p-2 text-[11px] leading-relaxed text-foreground/90">
+                        <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap p-2.5 text-[11px] leading-relaxed text-foreground/90">
                           {promptPreview.systemPrompt}
                         </pre>
                       </div>
 
-                      <div className="space-y-1">
-                        <div className="text-[11px] font-medium text-muted-foreground">
-                          {t("storyteller.promptUser")}
+                      <div className="overflow-hidden rounded-xl border border-border/60 bg-muted/20">
+                        <div className="flex items-center justify-between border-b border-border/40 bg-muted/40 px-2.5 py-1.5">
+                          <span className="text-[11px] font-medium text-foreground">
+                            {t("storyteller.promptUser")}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-5 w-5 rounded text-muted-foreground hover:text-foreground"
+                            title={zh ? "复制用户提示词" : "Copy user prompt"}
+                            onClick={() => void navigator.clipboard?.writeText(promptPreview.userPrompt)}
+                          >
+                            <Copy className="h-3 w-3" />
+                          </Button>
                         </div>
-                        <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border/50 bg-muted/40 p-2 text-[11px] leading-relaxed text-foreground/90">
+                        <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap p-2.5 text-[11px] leading-relaxed text-foreground/90">
                           {promptPreview.userPrompt}
-                        </pre><PromptManagement/> 
+                        </pre>
                       </div>
                     </>
                   )}
+
+                  <div className="border-t border-border/50 pt-3">
+                    <PromptManagement />
+                  </div>
                 </div>
               </PopoverContent>
             </Popover>
+
+            <Button variant="ghost" size="icon" className="h-7 w-7 rounded-full" title={zh?"复制本页字幕":"Copy page subtitles"} disabled={!speechSegments.length} onClick={async()=>{
+              try {await navigator.clipboard.writeText(speechSegments.join("\n"));toast.success(zh?"已复制本页字幕":"Subtitles copied");}
+              catch(error){toast.error(String(error));}
+            }}><Copy size={14}/></Button>
           </div>
 
-          <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full" title={zh?"复制本页字幕":"Copy page subtitles"} disabled={!speechSegments.length} onClick={async()=>{
-            try {await navigator.clipboard.writeText(speechSegments.join("\n"));toast.success(zh?"已复制本页字幕":"Subtitles copied");}
-            catch(error){toast.error(String(error));}
-          }}><Copy size={15}/></Button>
           {/* Center: Transport Controls */}
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center justify-center gap-0.5 sm:gap-1">
             {([[-1,zh?"上一句":"Previous sentence",StepBack],[1,zh?"下一句":"Next sentence",StepForward]] as const).map(([delta,label,Icon])=><Button
               key={delta} variant="ghost" size="icon" className="h-8 w-8 rounded-full" title={label} aria-label={label}
               disabled={!speechSegments.length || currentChunkIndex+delta<0 || currentChunkIndex+delta>=speechSegments.length}
@@ -576,6 +669,7 @@ export function StorytellerOverlay({
             <Button
               size="icon"
               className="mx-0.5 h-9 w-9 rounded-full bg-amber-600 text-white shadow-sm hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-600"
+              aria-label={isBusy || isPlaying ? t("tts.pauseShort") : t("tts.playShort")}
               onClick={() => void onPlayPause()}
             >
               {isBusy ? (
@@ -612,7 +706,7 @@ export function StorytellerOverlay({
                   aria-label={t("storyteller.clearPageCache")}
                   onClick={onClearPageCache}
                 >
-                  <Eraser className="h-3.5 w-3.5" />
+                  <RefreshCw className="h-3.5 w-3.5" />
                 </Button>
               </TooltipTrigger>
               <TooltipContent>{t("storyteller.clearPageCache")}</TooltipContent>
@@ -624,8 +718,8 @@ export function StorytellerOverlay({
           </div>
 
           {/* Right: Rate + Voice + Storyteller Settings + Close */}
-          <div className="flex items-center gap-0.5">
-            <div className="hidden items-center gap-0.5 md:flex">
+          <div className="flex flex-wrap items-center justify-center gap-0.5">
+            <div className="flex items-center gap-0.5">
               <Button
                 variant="ghost"
                 size="icon"
@@ -653,11 +747,11 @@ export function StorytellerOverlay({
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-7 max-w-[100px] gap-1 rounded-full px-2 text-xs text-muted-foreground hover:text-foreground"
+                  className="h-7 max-w-[96px] gap-1 rounded-full px-2 text-xs text-muted-foreground hover:text-foreground"
                   title={t("storyteller.voiceSettings")}
                 >
                   <Volume2 className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden truncate sm:inline">{voiceLabel}</span>
+                  <span className="truncate">{voiceLabel}</span>
                 </Button>
               </PopoverTrigger>
               <PopoverContent
@@ -692,6 +786,7 @@ export function StorytellerOverlay({
                   ))}
                 </div>
 
+                <SpeechVoicePicker />
                 {ttsConfig.engine === "edge" &&
                   edgeVoiceGroups.map(([lang, voices]) => (
                     <div key={lang}>
@@ -891,10 +986,10 @@ function StorytellerSettingsPanel({
 
       <fieldset className="space-y-1.5">
         <legend className="text-xs font-medium">{t("storyteller.perspective")}</legend>
-        <div className="flex gap-2">{(["original", "third"] as const).map(value =>
+        <div className="flex flex-wrap gap-2">{(["original", "first", "second", "third"] as const).map(value =>
           <Button key={value} size="sm" variant={settings.perspective === value ? "default" : "secondary"}
             aria-pressed={settings.perspective === value} onClick={() => onUpdate({ perspective: value })}>
-            {t(value === "original" ? "storyteller.originalPerspective" : "storyteller.thirdPerspective")}
+            {t("storyteller." + value + "Perspective")}
           </Button>)}</div>
         <p className="text-[11px] text-muted-foreground">{t("storyteller.cachePolicy")}</p>
       </fieldset>

@@ -68,6 +68,10 @@ function createLinkedAbortController(
   };
 }
 
+// Remove narration scaffolding only when the following clause describes an objective operation.
+// Personal recollections, disputed opinions, quotations and reported claims retain attribution.
+const TECHNICAL_FRAME = /(^|[。！？\n]\s*)(?:(?:接着|随后|接下来|最后)[，,]?\s*)?(?:(?:作者|笔者|书中)(?:指出|分析|解释|强调|说明|补充|表示|总结|提到|介绍|列举|举例说明)|最后指出)[，,:：]\s*(?=(?:[^。！？“”\n]{0,22})(?:字节|算法|函数|数据|指令|逻辑|阶段|结构|变量|对象|执行|接口|程序|加载|虚拟机|格式|类型|数组|操作|编码|实现|计算|Java|class|Main))/gu;
+const PAGE_WRAPPER = /(^|[。！？\n]\s*)(?:(?:[\p{L}\p{N}·｜|《》\s]{0,48}丛书[^。！？\n:：]{0,64}|《[^》\n]{1,60}》[^。！？\n:：]{0,40})\s*|(?:[\p{L}\p{N}·｜|《》 \t]{0,32})第\s*[\d一二三四五六七八九十百零〇]+\s*[页章]\s*)?(?:正\s*文|本页原文)\s*[:：]\s*/gu;
 /**
  * Remove reasoning blocks and markdown formatting artifacts that should never be spoken by TTS.
  */
@@ -79,11 +83,40 @@ export function sanitizeSpokenScript(text: string): string {
     .replace(/[*_`#>~]/g, "")
     .replace(/^\s*[-•]\s+/gm, "")
     .replace(/\[[^\]]{1,24}\]/g, "")
+    .replace(TECHNICAL_FRAME, "$1")
+    .replace(PAGE_WRAPPER, "$1")
     .replace(/（(?:轻笑|停顿|叹气|压低声音|语气上扬|微笑)[^）]{0,16}）/g, "")
     .replace(/\((?:laughs?|pause|sighs?|whispers?|chuckles?)[^)]{0,20}\)/gi, "")
     .replace(/\n{2,}/g, "\n")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
+}
+
+function marginKey(text: string) {
+  return text.toLowerCase().replace(/[\p{P}\p{S}\s]/gu, "");
+}
+
+export function stripNarrationMargins(script: string, lines: string[], body: string) {
+  const bodyKey = marginKey(body);
+  const margins = lines.map(marginKey).filter(key => key.length >= 2 && !bodyKey.includes(key));
+  if (!margins.length) return script;
+  let changed = false;
+  const pieces = script.split(/(?<=[。！？!?；;…\n])|(?<=\.)\s+/u);
+  const kept = pieces.map(piece => {
+    const match = margins.find(key => marginKey(piece).startsWith(key));
+    if (!match) return piece;
+    const chars = Array.from(piece);
+    let cut = 0;
+    while (cut < chars.length && marginKey(chars.slice(0, cut).join("")).length < match.length) cut++;
+    const remainder = chars.slice(cut).join("");
+    if (/^[\p{L}\p{N}]/u.test(remainder) && /[a-z0-9]$/i.test(match)) return piece;
+    changed = true;
+    // A margin fused to the first paragraph can share its source citation.
+    const tail = remainder.replace(/^[\s|｜:：\-]+(?:正\s*文\s*[:：]\s*)?/u, "");
+    if (/^[\s|｜:：\-]+[\d\p{Script=Han}]/u.test(remainder) || /^\s*[:：]\s*\S/u.test(remainder)) return tail;
+    return "";
+  });
+  return changed ? kept.map(piece => piece.trim()).filter(Boolean).join(" ") : script;
 }
 
 /**
@@ -94,7 +127,7 @@ export function splitStorytellerSpeech(script: string): string[] {
   if (!normalized) return [];
 
   const rawPieces = normalized
-    .split(/(?<=[。！？!?；;…\n])/)
+    .split(/(?<=[。！？!?；;…\n])|(?<=\.)\s+/)
     .map((piece) => piece.replace(/\s+/g, " ").trim())
     .filter(Boolean);
 
@@ -131,6 +164,16 @@ export interface ParsedStorytellerOutput {
   cliffhangerNote?: string;
 }
 
+const BODY_DELIMITER = /(?:^|\n)\s*(?:---\s*(?:正文|NARRATION)\s*---|正文\s*[:：])\s*/i;
+const INTERNAL_DELIMITER = /---(?:SUMMARY|HOOK)---/i;
+const MALFORMED_NARRATION = "Storyteller model returned metadata before narration without a body.";
+
+function visibleNarration(raw: string) {
+  const body = BODY_DELIMITER.exec(raw);
+  const content = body ? raw.slice(body.index + body[0].length) : raw;
+  return content.split(INTERNAL_DELIMITER)[0];
+}
+
 function extractFirstJsonObject(text: string): string | null {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced ? fenced[1].trim() : text.trim();
@@ -155,6 +198,12 @@ export function parseStorytellerResponse(
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
     .replace(/<think>[\s\S]*$/gi, "")
     .trim();
+
+  if (/^\s*---(?:SUMMARY|HOOK)---/i.test(withoutThink)) {
+    const script = sanitizeSpokenScript(visibleNarration(withoutThink));
+    if (!script) throw new Error(MALFORMED_NARRATION);
+    return { script, updatedSummary: previousSummary };
+  }
 
   // 1. Fast delimiter format: spoken script first, followed by ---SUMMARY--- / ---HOOK---
   const summaryIdx = withoutThink.indexOf("---SUMMARY---");
@@ -252,7 +301,7 @@ function estimateImageBytes(dataUrls?: string[]): number {
 }
 
 export function narrationCues(raw: string, segments: string[], blocks: string[], scanRegions?: ScanRow[][], scanText?: string[]): Array<StorySourceCue | null> {
-  const body = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").split("---SUMMARY---")[0];
+  const body = visibleNarration(raw.replace(/<think>[\s\S]*?<\/think>/gi, ""));
   const markers = [...body.matchAll(/\[(\d+|y\d{1,3}-\d{1,3})\]/g)];
   const normalize = (text: string) => sanitizeSpokenScript(text).replace(/\s/g, "");
   let cursor = 0;
@@ -277,7 +326,7 @@ export function narrationCues(raw: string, segments: string[], blocks: string[],
     const cited = regions.filter(region => region.offset <= index).pop();
     if (cited && !cited.cue) return null;
     const sources = scanRegions?.length ? scanText : blocks;
-    if (sources?.some(Boolean) && (!cited?.cue || scanRegions?.length || "top" in cited.cue)) {
+    if (sources?.some(Boolean) && (!cited?.cue || scanRegions?.length)) {
       const grams = (value: string) => {
         const chars = value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
         return new Set(Array.from({ length: Math.max(0, chars.length - 1) }, (_, i) => chars.slice(i, i + 2)));
@@ -309,6 +358,42 @@ function evidenceOverlap(left:string,right:string) {
   return [...words(right)].filter(token=>query.has(token)).length;
 }
 
+export function pageReviewReasons(blocks: string[], script: string, previous: string) {
+  if (blocks.join("").length < 320) return [];
+  const facts = blocks.filter(block => block.length > 12);
+  const tail = facts.slice(-2).join("");
+  const reasons: string[] = [];
+  if (tail && evidenceOverlap(script, tail) < 4) reasons.push("页末是否换了场景或人物？若有重要新动作而初稿未讲，可补一句。");
+  if (/(?:出生|长大|祖籍|定居|迁往)/u.test(tail) || /(?:祖父|外祖父|祖母|外祖母)/u.test(script)) {
+    reasons.push("核对每个人的身份、所做的事，以及出生、成长或迁移的地点。");
+  }
+  if (/(?:因此|受此影响|原因|这让|于是|终于|意识到|导致|深受|由此|推断)/u.test(script)) {
+    reasons.push("相邻事件是否被拼成因果？保留原文中的猜测，把具体人物的想法归还给本人。");
+  }
+  if (previous && script.slice(0, 100).length > 12 && evidenceOverlap(script.slice(0, 100), previous) >= 9) {
+    reasons.push("将已讲过的上页收尾与本页的新动作区分开，不重复同一场面。");
+  }
+  return reasons;
+}
+
+interface GroundedEdit { sentence: number; source: number; text: string }
+
+/** Accept only small, source-linked corrections. The already spoken lead and references stay fixed. */
+export function groundedEdits(response: string, sources: string[], segments: string[], protectedSentences: Set<number>) {
+  const edits = new Map<number, GroundedEdit>();
+  for (const line of response.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s*[|｜]\s*(\d+)\s*[|｜]\s*(.+)$/.exec(line);
+    if (!match) continue;
+    const sentence = Number(match[1]) - 1, source = Number(match[2]) - 1;
+    const text = sanitizeSpokenScript(match[3]);
+    if (sentence < 0 || sentence > segments.length || protectedSentences.has(sentence) ||
+        !sources[source] || text.length > 190 || /[|｜]/.test(text) ||
+        evidenceOverlap(text, sources[source]) < 2) continue;
+    edits.set(sentence, { sentence, source, text });
+  }
+  return [...edits.values()].sort((a,b) => a.sentence - b.sentence);
+}
+
 export interface GenerateStorytellerNarrationParams {
   aiConfig: AIConfig;
   bookTitle: string;
@@ -318,10 +403,12 @@ export interface GenerateStorytellerNarrationParams {
   signal?: AbortSignal;
   /** Maximum request duration in ms before aborting with a clear timeout error */
   timeoutMs?: number;
+  priority?: "foreground" | "background";
   /** Called as soon as the first spoken sentence is ready during streaming */
   onFirstSentence?: (firstSentence: string, cue?: StorySourceCue | null) => void;
   /** Called incrementally as the spoken script streams in */
   onPrompt?: (preview: StorytellerPromptPreview) => void;
+  onDispatched?: (queuedMs: number) => void;
   onScriptStream?: (partialScript: string) => void;
 }
 
@@ -348,16 +435,49 @@ function compactRepeatedRows(text: string) {
   return result.join("\n");
 }
 
-function buildPreparedRequest(params: GenerateStorytellerNarrationParams) {
+/** Join layout line wraps before numbering evidence. Preserve lists, code and table rows. */
+export function narrationSourceBlocks(text: string): string[] {
+  const structured = /^(?:\s|[-*•]\s|\d+[.)、]\s*|[\w .:-]+[{};]\s*$|[^:：]{1,40}[:：]\s*\d|第.{1,6}[章节]\s*$)/u;
+  const paragraphs: string[] = [];
+  let pending = "";
+  for (const line of text.replace(/\r/g, "").split("\n")) {
+    const current = line.trim();
+    if (!current || structured.test(line) || !pending || /[。！？!?；;：:”“"]$/u.test(pending)) {
+      if (pending) paragraphs.push(pending);
+      pending = current;
+    } else {
+      const space = /[a-z0-9]$/i.test(pending) && /^[a-z0-9]/i.test(current) ? " " : "";
+      pending += space + current;
+    }
+    if (current && structured.test(line)) {
+      paragraphs.push(pending);
+      pending = "";
+    }
+  }
+  if (pending) paragraphs.push(pending);
+  return paragraphs.flatMap(part => part.match(/[^。！？!?]*[。！？!?]+[”’」]?|[^。！？!?]+$/gu) ?? [])
+    .flatMap(sentence => sentence.split(/(?<=\.)\s+(?=[A-Z])/u)).map(part => part.trim()).filter(Boolean);
+}
+
+function buildPreparedRequest(params: GenerateStorytellerNarrationParams, retry: boolean) {
   const { bookTitle, snapshot, memory, settings } = params;
-  const trimmedCurrent = snapshot.currentText.trim();
+  const edgeLines = new Set(snapshot.marginLines?.map(marginKey));
+  const trimmedCurrent = snapshot.currentText.split("\n")
+    .filter(line => !edgeLines.delete(marginKey(line))).join("\n").trim();
   const trimmedUpcoming = snapshot.upcomingText.trim().slice(0, MAX_UPCOMING_TEXT_CHARS);
   const hasPageImages = Boolean(snapshot.pageImages && snapshot.pageImages.length > 0);
 
   const compactSource = compactRepeatedRows(trimmedCurrent);
-  const sourceBlocks = trimmedCurrent.split(/\n+|(?<=[。！？!?])|(?<=\.)\s+(?=[A-Z])/u)
-    .map(block => block.trim()).filter(Boolean);
+  const recognized = !trimmedCurrent && !snapshot.scanRegions?.length ? snapshot.scanText?.join("\n").trim() : "";
+  const sourceBlocks = narrationSourceBlocks(trimmedCurrent || recognized || "");
   const numbered = sourceBlocks.map((block, i) => "[" + (i + 1) + "] " + block).join("\n");
+  const openingLines = trimmedCurrent.split("\n", 4).map(line => line.trim()).filter(Boolean);
+  const headingCandidates: string[] = [];
+  for (const line of openingLines.slice(0, -1)) {
+    if (line.length > 72 || /[|｜]/u.test(line) ||
+        !/^(?:chapter\s+\d+\s*[:：.]?\s+\S|第\s*[\d一二三四五六七八九十百]+\s*[章节]\s*\S|\d+(?:\.\d+)+\s+\p{L})/iu.test(line)) break;
+    headingCandidates.push(line);
+  }
   const listening=normalizeListening(settings.listening);
   const topic=trimmedCurrent || snapshot.scanText?.join(" ") || "";
   const futurePages=[...trimmedUpcoming.matchAll(/\[P\.(\d+)\]\s*([^\[]+)/g)].map(m=>({page:Number(m[1]),text:m[2]})).filter(p=>p.page>=snapshot.sectionIndex+11 && p.page<=snapshot.totalSections);
@@ -384,18 +504,18 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams) {
     experiment?.[3],
     recall ? "可选前文材料："+recall.text+"。只在讲到本页这句时考虑它："+recall.anchor+"。若它补足了听众此刻需要的原因、人物关系或具体做法，就在相关句中自然带出，句首另标[R]。如果只是同一大主题、重复常识或正文已转场，直接略去。" : "",
     teaser ? "可选后文材料："+teaser.text+"。本页最后的具体问题要能从这段后文得到新的解答，才可以留一句顺口的疑问，句首另标[T]。不泄露答案，不报页数，已经讲清楚就收住。" : "",
-    "页码与来源标记留给界面。语气随人物、材料和情境变化；别用主持人串场套语，别给平静的叙述硬添戏。",
+    "页码与来源标记留给界面。正文内容必须用说书口语重新讲出，严禁照抄或逐字复读原文段落。语气随人物、材料和情境变化；别用主持人串场套语，别给平静的叙述硬添戏。",
   ].filter(Boolean).join("\n");
   const otherLines = snapshot.unassignedLines?.join("\n").trim();
   const imageGuide = (snapshot.pageImages?.length ?? 0) > 1
     ? "\n首图是全页，后面的局部图依次从左到右、从上到下；重叠部分只读一次，来源编号以首图为准。" : "";
   const sourcePrompt = basePrompt + imageGuide + (otherLines ? "\n画面补充文字：\n" + otherLines : "") + (listeningPrompt ? "\n"+listeningPrompt : "") + (snapshot.scanRegions?.length
-    ? "\n图左蓝色编号对应原文段落。每句前标来源编号，如[3]。伏笔或无法定位标[0]。" +
+    ? "\n图左蓝色编号对应原文段落。每句前标来源编号，如[3]，用自己的话转述该段意思，不要直接复制原文句子；伏笔或无法定位标[0]。" +
       (snapshot.scanText?.some(Boolean) ? "\n段落索引：\n" + snapshot.scanText.map((text, i) =>
         text ? "[" + (i + 1) + "] " + text : "").filter(Boolean).join("\n") : "")
     : hasPageImages && !sourceBlocks.length
-    ? "\n每句前标注画面中对应段落的纵向百分比，如[y12-18]。过渡或伏笔标[0]。"
-    : "\n每句前标来源编号，如[1]。过渡或伏笔标[0]。");
+    ? "\n每句前标注画面中对应段落的纵向百分比，如[y12-18]，用自己的话讲出该段内容；过渡或伏笔标[0]。"
+    : "\n每句前标来源编号，如[1]，用自己的话转述该段意思，不要直接复制原文；过渡或伏笔标[0]。");
   // A comparison, demonstration or unexpected result often contains the evidence for a discovery.
   const biographicalFact = sourceBlocks.find(block => block.length <= 220 && (
     /出生|生于|原籍|出生地|was born|grew up/i.test(block) &&
@@ -405,9 +525,20 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams) {
     /(?:同样|相同|同一|分别|两个|两台).{0,60}(?:不同|相反|一样|一致|结果)|(?:并排|对照|演示).{0,65}(?:输入|输出|测量|确实)/u.test(block) ||
     /(?:same input|side by side|compared).{0,80}(?:different|result|showed)/i.test(block)
   ));
-  const userPrompt = sourcePrompt + "\n口语自然，抓住原文中具体的动作、物件或疑问，用短句讲清来龙去脉。别编观众反应、现场气氛，别每页用同一种开头结尾。" + "\n讲述前先默想：普通听众讲给朋友时最想转述哪件事？优先保留能解释人物经历、重大转折或技术结论的具体事实和因果。让听众听清关键人物姓名、年份、地点、事件和影响，分清这些事实各自的关系，留意页末换话题后的新事实。压缩重复描写和铺垫，别把最有意思的事实压成泛泛感想。若原文围绕一个发现展开，保留让人看懂这个发现的动作或对照，再用一句交代结果。同一个结论说一次即可；人物没说出口的感受不要替他说。" +
-    (biographicalFact ? "\n涉及人物身世，请把这句里交代的地点关系自然讲清楚："+biographicalFact : "") +
-    (demonstration ? "\n若讲到这个发现，请用原书的动作把证据讲出来，让听众听清怎么发现的："+demonstration : "") +
+  const continuation = snapshot.previousSourceTail?.trim();
+  const priorSource = continuation ? "\n上页原文末段，仅用来辨认本页断句、人物与数值对应关系，勿重讲：" + continuation : "";
+  const sceneCoverage = sourceBlocks.length >= 6 && ["expanded","guided","detailed","faithful","narrative","balanced"].includes(settings.condensation)
+    ? "\n按本页顺序各挑一件事讲。开头、中段、结尾若换人或换场，分别说清他做了什么。最后几个编号若另起话题，留一句具体交代。保留数字和动作的主人。"
+    : "";
+  const headingGuide = chinese
+    ? "\n用标题在正文中的位置、版式、下文是否另起一节，以及上页是否已经在讲同一件事来判断。只有有新章或小节的原文证据才念标题。目录章名、书名、丛书标志（如‘第一推动’）、页码和‘正文：’等输入标签仅供定位，不能当开场。续页从第一个事实、故事或图表直接讲；保留有内容的图注和脚注。"
+    : "\nUse layout, the following paragraph and previous-page continuity to decide whether a title opens a new section. Read genuine body headings in order. Book names, series logos, navigation titles, folios and source labels are context only. On a continuation page start directly with the first body fact, event or figure. Keep substantive captions and footnotes.";
+  const userPrompt = sourcePrompt + priorSource + sceneCoverage + headingGuide +
+    (headingCandidates.length ? "\n正文开头的编号标题候选（已排除页边文字；若开启本页正文，逐个保留完整题名）：\n" + headingCandidates.join("\n") : "") +
+    (retry ? "\n上次先输出了摘要标签。这次从实际讲述第一句开始，讲完才输出摘要和伏笔。不要给讲稿加栏目名称。" : "") +
+    (settings.narrationLanguage === "en" ? "\nWrite all narration in English. Keep the printed wording of genuine headings in English." : "") +
+    (biographicalFact ? "\n这段身世变化是本页主线之一，保留两个地点和它们分别指什么：" + biographicalFact : "") +
+    (demonstration ? "\n讲清这个发现是通过什么对照得出的：" + demonstration : "") +
     (settings.persona === "custom" ? "\n读者要求：" + settings.customPersonaPrompt.trim() : "");
   const humanMessage = hasPageImages
     ? new HumanMessage({
@@ -440,6 +571,18 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams) {
 export async function generateStorytellerNarrationStream(
   params: GenerateStorytellerNarrationParams,
 ): Promise<StorytellerNarrationResult> {
+  try {
+    return await streamStorytellerNarration(params, false);
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== MALFORMED_NARRATION || params.signal?.aborted) throw error;
+    return streamStorytellerNarration(params, true);
+  }
+}
+
+async function streamStorytellerNarration(
+  params: GenerateStorytellerNarrationParams,
+  retry: boolean,
+): Promise<StorytellerNarrationResult> {
   const {
     aiConfig,
     snapshot,
@@ -451,7 +594,7 @@ export async function generateStorytellerNarrationStream(
     onScriptStream,
   } = params;
   const startedAt = performance.now();
-  const prepared = buildPreparedRequest(params);
+  const prepared = buildPreparedRequest(params, retry);
   const promptPreview: StorytellerPromptPreview = {
     systemPrompt: prepared.systemPrompt,
     userPrompt: prepared.userPrompt,
@@ -460,6 +603,7 @@ export async function generateStorytellerNarrationStream(
     estimatedInputChars: prepared.systemPrompt.length + prepared.userPrompt.length,
     durationMs: 0,
     pageImages: snapshot.pageImages,
+    imageGroup: snapshot.pageImages?.length ? crypto.randomUUID() : undefined,
     fromCache: false,
   };
   params.onPrompt?.(promptPreview);
@@ -472,13 +616,14 @@ export async function generateStorytellerNarrationStream(
     const outputLimit = detailLevel(settings.condensation)[4];
     const stream = endpoint.provider === "ollama" && !endpoint.useExactRequestUrl
       ? ollamaNarration(endpoint, model, prepared.systemPrompt, prepared.userPrompt,
-          snapshot.pageImages, temperature, linked.signal, outputLimit)
+          snapshot.pageImages, temperature, linked.signal, outputLimit, params.priority, params.onDispatched)
       : await (await createChatModel(aiConfig, {
           temperature, deepThinking: false, maxTokens: outputLimit, streaming: true,
         })).stream(prepared.messages, { signal: linked.signal });
 
     let firstSentence = "";
     let firstSentenceMs: number | undefined;
+    const omitMargins = (script: string) => stripNarrationMargins(script, snapshot.marginLines ?? [], prepared.trimmedCurrent);
 
     for await (const chunk of stream) {
       linked.bump();
@@ -494,8 +639,8 @@ export async function generateStorytellerNarrationStream(
       if (!piece) continue;
       fullOutput += piece;
 
-      const cleanVisible = fullOutput.split("---SUMMARY---")[0];
-      const sanitized = sanitizeSpokenScript(cleanVisible);
+      const cleanVisible = visibleNarration(fullOutput);
+      const sanitized = omitMargins(sanitizeSpokenScript(cleanVisible));
       if (sanitized) {
         onScriptStream?.(sanitized);
       }
@@ -516,6 +661,8 @@ export async function generateStorytellerNarrationStream(
       memory?.runningSummary ?? "",
       prepared.trimmedCurrent,
     );
+    parsed.script = omitMargins(parsed.script);
+    if (!parsed.script.trim()) throw new Error("Storyteller model returned only page headers or footers.");
     const closing = prepared.exercise && !/[？?]/.test(parsed.script)
       ? [prepared.exercise] : [];
     const speechSegments = firstSentence && parsed.script.startsWith(firstSentence)
@@ -529,40 +676,48 @@ export async function generateStorytellerNarrationStream(
 
     const sourceCues = narrationCues(fullOutput,speechSegments,prepared.sourceBlocks,snapshot.scanRegions,snapshot.scanText);
     const references = [...markedReference(fullOutput,speechSegments,"R",prepared.recall), ...markedReference(fullOutput,speechSegments,"T",prepared.teaser)];
-    const evidence = prepared.demonstration;
-    const describesComparison = /并排|并列|各自|同样|同一|分别|一样|相同|两个|两台|比对|一比|对照|对比|一模一样|same input|side by side|compar/i;
-    if (evidence && settings.condensation==="balanced" && !describesComparison.test(parsed.script) && speechSegments.length>1) {
-      const match=speechSegments.map((text,index)=>({index,score:evidenceOverlap(evidence,text)}))
-        .filter(item=>item.index>0 && item.score>=3 && !references.some(ref=>ref.sentence===item.index))
-        .sort((left,right)=>right.score-left.score)[0];
-      if (match) {
-        const started=Date.now();
-        const chineseRevision = /[\u3400-\u9fff]/u.test(speechSegments[match.index]);
-        const system = chineseRevision
-          ? "只用简体中文写一句口语，交代谁拿什么互相对照、怎么试、相同条件下结果有什么差别。不添加感受或猜测，保持上句的人称。"
-          : "Write one spoken sentence in the language of the preceding sentence. Say who compared what, how, and what differed. Keep the point of view.";
-
-        const input="原书中的证据："+evidence+"\n相邻上句："+speechSegments[match.index-1]+"\n要改的句子："+speechSegments[match.index]+"\n请写出改好的那一句。";
-        let output="",error:string|undefined;
-        try {
-          const revision = endpoint.provider==="ollama" && !endpoint.useExactRequestUrl
-            ? ollamaNarration(endpoint,model,system,input,undefined,0,linked.signal,110)
-            : await (await createChatModel(aiConfig,{deepThinking:false,streaming:true,maxTokens:110,temperature:0})).stream([new SystemMessage(system),new HumanMessage(input)],{signal:linked.signal});
-          for await(const token of revision){
-            linked.bump();
-            output+=typeof token==="string"?token:typeof token.content==="string"?token.content:"";
-          }
-          const revised=sanitizeSpokenScript(output);
-          if (revised.length<=180 && (!chineseRevision || /[\u3400-\u9fff]/u.test(revised)) && describesComparison.test(revised) && evidenceOverlap(revised,evidence)>=3) {
-            speechSegments[match.index]=revised;
-            parsed.script=speechSegments.join(" ");
-          }
-        } catch(e) {
-          error=String(e);
-          if(signal?.aborted) throw e;
-        } finally {
-          void logTurn({at:started,book:params.bookTitle,page:snapshot.pageLabel,kind:"讲稿事实复核",model,system,input,output,error,ms:Date.now()-started});
+    const sources = snapshot.scanRegions?.length ? snapshot.scanText ?? [] : prepared.sourceBlocks;
+    const previous = memory?.recentNarrationTail ?? "";
+    const reasons = pageReviewReasons(sources, parsed.script, previous);
+    const comparison = prepared.demonstration;
+    if (comparison && !/同一|相同|两台|分别|一样|并排|对照|对比|same input|side by side/i.test(parsed.script)) {
+      reasons.push("核对演示证据，指出什么在相同条件下产生了不同结果。");
+    }
+    // A short, text-only editorial pass can run while the lead is spoken. No visual second pass.
+    const detail = ["expanded", "guided", "detailed", "faithful", "narrative", "balanced"].includes(settings.condensation);
+    if (detail && reasons.length && sources.length && speechSegments.length > 1 && /[\u3400-\u9fff]/.test(parsed.script)) {
+      const started = Date.now();
+      const system = "你是有声书事实编辑。先对照原书与初稿，核对列出的疑点。只改有具体依据的错误，按初稿人称用顺口的一句话改正；禁止写出原书没说的感受、因果和动作。已播的第1句保持。输出每条一行：稿件句号序号|来源序号|改后的一句。若遗漏重要的页末场景，可用末句序号加1。已正确就只答OK。";
+      const numbered = (lines: string[]) => lines.map((line,i) => (i+1) + " " + line).join("\n");
+      const input = "原书：\n" + numbered(sources) + "\n上页原文收尾：" + (snapshot.previousSourceTail ?? "") +
+        "\n刚播过的上页讲稿：" + previous + "\n本页初稿：\n" + numbered(speechSegments) + "\n核对：" + reasons.join(" ");
+      let output = "", error: string | undefined;
+      try {
+        const tokens = endpoint.provider === "ollama" && !endpoint.useExactRequestUrl
+          ? ollamaNarration(endpoint, model, system, input, undefined, 0, linked.signal, 220, params.priority)
+          : await (await createChatModel(aiConfig, { deepThinking:false, streaming:true, maxTokens:220, temperature:0 }))
+              .stream([new SystemMessage(system), new HumanMessage(input)], {signal:linked.signal});
+        for await (const token of tokens) {
+          linked.bump();
+          output += extractMessageText(token.content);
         }
+        const protectedSentences = new Set([0, ...references.map(ref => ref.sentence)]);
+        const edits = groundedEdits(output, sources, speechSegments, protectedSentences);
+        for (const edit of edits) {
+          speechSegments[edit.sentence] = edit.text;
+          const rows = snapshot.scanRegions?.[edit.source];
+          sourceCues[edit.sentence] = rows?.length ? { rows } : { text: sources[edit.source] };
+        }
+        if (edits.length) {
+          parsed.script = speechSegments.join(" ");
+          parsed.updatedSummary = extractNarrationTail(parsed.script);
+        }
+      } catch(e) {
+        error = String(e);
+        if (signal?.aborted) throw e;
+      } finally {
+        void logTurn({ at:started, book:params.bookTitle, page:snapshot.pageLabel, kind:"讲稿事实复核",
+          model, system, input, output, error, ms:Date.now()-started });
       }
     }
     promptPreview.durationMs = Math.round(performance.now()-startedAt);
@@ -577,6 +732,7 @@ export async function generateStorytellerNarrationStream(
       sourceCues: [...sourceCues, ...closing.map(()=>null)],
       updatedSummary: parsed.updatedSummary,
       cliffhangerNote: prepared.teaser && parsed.cliffhangerNote && markedReference(fullOutput,speechSegments,"T",prepared.teaser).length ? parsed.cliffhangerNote + "（依据 P."+prepared.teaser.page+"）" : undefined,
+      sourceTail: (prepared.trimmedCurrent || [...(snapshot.scanText ?? []), ...(snapshot.unassignedLines ?? [])].join(' ')).slice(-380),
       sourceExcerpt: (prepared.trimmedCurrent || snapshot.scanText?.join(" ") || "").slice(0, 220),
       promptPreview,
       fromCache: false,
@@ -591,7 +747,7 @@ export async function generateStorytellerNarrationStream(
     throw err;
   } finally {
     linked.cleanup();
-    void logTurn({at:Date.now(),book:params.bookTitle,page:snapshot.pageLabel,kind:"说书",model:aiConfig.activeModel||"",system:prepared.systemPrompt,input:prepared.userPrompt,output:fullOutput,ms:Math.round(performance.now()-startedAt),error:failure,images:snapshot.pageImages});
+    void logTurn({at:Date.now(),book:params.bookTitle,page:snapshot.pageLabel,kind:"说书",model:aiConfig.activeModel||"",system:prepared.systemPrompt,input:prepared.userPrompt,output:fullOutput,ms:Math.round(performance.now()-startedAt),error:failure,images:snapshot.pageImages,imageGroup:promptPreview.imageGroup});
   }
 }
 

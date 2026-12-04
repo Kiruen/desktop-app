@@ -34,7 +34,8 @@ export interface StorytellerSettings {
   promptPresets?:Array<{id:string;name:string;text:string;enabled:boolean}>;
   listening: ListeningSettings;
   /** Narrator persona style */
-  perspective: "original" | "third";
+  perspective: "original" | "first" | "second" | "third";
+  subtitleScale?: number;
   panelOpacity: number;
   panelCollapsed: boolean;
   panelPosition: { x: number; y: number };
@@ -105,6 +106,7 @@ export interface StorytellerPromptPreview {
   systemPrompt: string;
   userPrompt: string;
   pageImages?: string[];
+  imageGroup?: string;
   imageCount: number;
   imageBytesApprox: number;
   estimatedInputChars: number;
@@ -122,6 +124,7 @@ export interface StorytellerCachedPage {
   sourceCues?: Array<StorySourceCue | null>;
   updatedSummary: string;
   cliffhangerNote?: string;
+  sourceTail?: string;
   sourceExcerpt: string;
   promptPreview?: StorytellerPromptPreview;
   cachedAt: number;
@@ -138,10 +141,12 @@ export interface StorytellerPageSnapshot {
   currentText: string;
   /** Optional base64 image data URLs for scanned/image-only or screenshot-mode PDF pages */
   scanRegions?: ScanRow[][];
+  marginLines?: string[];
   scanText?: string[];
   unassignedLines?: string[];
   pageImages?: string[];
   /** Optional peek-ahead text from subsequent pages for foreshadowing */
+  previousSourceTail?: string;
   previousPages?: PageEvidence[];
   nearbyReferences?: Array<{ narratedPage:number; sourcePage:number }>;
   upcomingText: string;
@@ -167,6 +172,7 @@ export interface StorytellerNarrationResult {
   /** Short note describing any foreshadowing hook planted on this page */
   cliffhangerNote?: string;
   /** Source text excerpt for fallback/reference */
+  sourceTail?: string;
   sourceExcerpt: string;
   /** Exact prompt & timing metrics for transparency */
   promptPreview?: StorytellerPromptPreview;
@@ -182,7 +188,7 @@ export function narrationCacheKey(bookId: string, settings: StorytellerSettings)
   const listening = normalizeListening(settings.listening);
   const legacyTeaser = settings.foreshadowing === "off" ? 0 : settings.foreshadowing === "every-page" ? 7 : 3;
   const variant = listening.recall === 3 && listening.teaser === legacyTeaser && !listening.experiments.length ? [] : [listening];
-  return JSON.stringify([bookId, "full-page-v4", settings.perspective, settings.persona,
+  return JSON.stringify([bookId, "full-page-v9", settings.perspective, settings.persona,
     settings.persona === "custom" ? settings.customPersonaPrompt.trim() : "",
     ...(settings.promptPresets??[]).filter(p=>p.enabled&&p.text.trim()).map(p=>p.text.trim()), ...variant, settings.condensation, settings.narrationLanguage, settings.foreshadowing,
     settings.foreshadowing === "off" ? 0 : settings.spoilerHorizonPages,

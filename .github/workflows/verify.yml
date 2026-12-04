@@ -52,6 +52,8 @@ jobs:
         with:
           workspaces: packages/app/src-tauri
       - run: pnpm install --frozen-lockfile
+      - name: Check Mandarin pronunciation rules
+        run: python -B deploy/speech/test_pronunciation.py
       - run: pnpm test
       - run: pnpm build
       - run: pnpm exec playwright install chromium

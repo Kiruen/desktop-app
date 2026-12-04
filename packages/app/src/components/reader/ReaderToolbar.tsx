@@ -11,6 +11,7 @@ import {
   ArrowLeft,
   BookOpenText,
   Bookmark,
+  GalleryVertical,
   Headphones,
   List,
   Maximize,
@@ -53,6 +54,8 @@ interface ReaderToolbarProps {
   isTTSActive?: boolean;
   isStorytellerActive?: boolean;
   isFixedLayout?: boolean;
+  viewMode?: "paginated" | "scroll";
+  onToggleViewMode?: () => void;
   fixedLayoutZoom?: number;
   fixedLayoutZoomMin?: number;
   fixedLayoutZoomMax?: number;
@@ -89,6 +92,8 @@ export function ReaderToolbar({
   isTTSActive,
   isStorytellerActive,
   isFixedLayout = false,
+  viewMode = "paginated",
+  onToggleViewMode,
   fixedLayoutZoom = 1,
   fixedLayoutZoomMin = 0.5,
   fixedLayoutZoomMax = 3,
@@ -220,6 +225,19 @@ export function ReaderToolbar({
             className="mx-0.5 flex h-7 items-center gap-0.5 rounded-sm border border-border/50 bg-muted/40 px-0.5"
             aria-label={t("reader.pdfZoom")}
           >
+            {onToggleViewMode && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className={`h-6 w-6 ${viewMode === "scroll" ? "bg-primary/15 text-primary" : ""}`}
+                title={t("reader.continuousPage", "Continuous pages")}
+                aria-label={t("reader.continuousPage", "Continuous pages")}
+                aria-pressed={viewMode === "scroll"}
+                onClick={onToggleViewMode}
+              >
+                <GalleryVertical className="h-3.5 w-3.5" />
+              </Button>
+            )}
             <Button variant="ghost" size="icon" className="h-6 w-6"
               title={t("reader.fitPage")} aria-label={t("reader.fitPage")} onClick={() => onFixedLayoutFit?.("fit-page")}>
               <Scan className="h-3.5 w-3.5" />

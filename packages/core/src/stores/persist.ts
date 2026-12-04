@@ -10,6 +10,11 @@ const STORE_DIR = "app-store";
 const pendingWrites = new Map<string, ReturnType<typeof setTimeout>>();
 const writePromises = new Map<string, Promise<void>>();
 const pendingData = new Map<string, unknown>();
+const backgroundWrites = new Set<Promise<void>>();
+export function trackStorageWrite(write: Promise<void>) {
+  backgroundWrites.add(write);
+  void write.finally(() => backgroundWrites.delete(write)).catch(() => {});
+}
 
 /** Save state to FS with debounce */
 export function debouncedSave(key: string, data: unknown): void {
@@ -20,14 +25,22 @@ export function debouncedSave(key: string, data: unknown): void {
 
   const timer = setTimeout(() => {
     pendingWrites.delete(key);
-    const dataToWrite = pendingData.get(key);
-    pendingData.delete(key);
-    const promise = writeToFS(key, dataToWrite);
-    writePromises.set(key, promise);
-    promise.finally(() => writePromises.delete(key));
+    startWrite(key);
   }, DEBOUNCE_MS);
-
   pendingWrites.set(key, timer);
+}
+
+// Keep at most one serialized snapshot in flight per store. New changes
+// replace the pending snapshot, including while a slow file write is running.
+function startWrite(key: string) {
+  if (writePromises.has(key) || !pendingData.has(key)) return;
+  const data = pendingData.get(key);
+  pendingData.delete(key);
+  const write = writeToFS(key, data).finally(() => {
+    writePromises.delete(key);
+    if (!pendingWrites.has(key)) startWrite(key);
+  });
+  writePromises.set(key, write);
 }
 
 /** Write data to app data directory via IPlatformService */
@@ -64,20 +77,14 @@ export async function loadFromFS<T>(key: string): Promise<T | null> {
 
 /** Flush all pending writes — call before window close */
 export async function flushAllWrites(): Promise<void> {
-  // Clear all pending timers and write immediately
-  for (const [key, timer] of pendingWrites.entries()) {
-    clearTimeout(timer);
-    pendingWrites.delete(key);
-    const data = pendingData.get(key);
-    pendingData.delete(key);
-    if (data !== undefined) {
-      const promise = writeToFS(key, data);
-      writePromises.set(key, promise);
-      promise.finally(() => writePromises.delete(key));
+  while (pendingData.size || writePromises.size || backgroundWrites.size) {
+    for (const [key, timer] of pendingWrites) {
+      clearTimeout(timer);
+      pendingWrites.delete(key);
     }
+    for (const key of pendingData.keys()) startWrite(key);
+    await Promise.allSettled([...writePromises.values(),...backgroundWrites]);
   }
-  // Wait for in-flight writes
-  await Promise.all(writePromises.values());
 }
 
 /** Create a persisted store middleware */
@@ -87,8 +94,13 @@ export function withPersist<T extends object>(
   /** Keys to always reset to these values after hydration (transient state that should not be restored) */
   resetAfterHydrate?: Partial<T>,
   migrate?: (persisted: T) => T,
+  archive?: {
+    restore: (persisted: Partial<T>) => Promise<Partial<T>>;
+    snapshot: (state: T) => unknown;
+  },
 ): StateCreator<T> {
   return (set, get, api) => {
+    let lastSnapshot: unknown;
     const wrappedSet = ((partial: unknown, replace?: boolean) => {
       if (replace) {
         (set as (state: T, replace: true) => void)(partial as T, true);
@@ -97,11 +109,28 @@ export function withPersist<T extends object>(
           partial as T | Partial<T> | ((state: T) => T | Partial<T>),
         );
       }
-      debouncedSave(key, (api as StoreApi<T>).getState());
+      const next = (api as StoreApi<T>).getState();
+      if (!archive) debouncedSave(key,next);
+      else if ((next as {_hasHydrated?:boolean})._hasHydrated) {
+        const selected = archive.snapshot(next);
+        if (lastSnapshot !== selected) {
+          lastSnapshot = selected;
+          debouncedSave(key, selected);
+        }
+      }
     }) as typeof set;
     const state = creator(wrappedSet, get, api);
     // Load persisted state on creation
-    loadFromFS<T>(key).then((persisted) => {
+    loadFromFS<T>(key).then(async (persisted) => {
+      if (archive) {
+        const initial = persisted && migrate ? migrate(persisted) : persisted;
+        const restored = await archive.restore(initial ?? {});
+        set({ ...restored,...(resetAfterHydrate ?? {}), _hasHydrated:true } as unknown as Partial<T>);
+        lastSnapshot = archive.snapshot(get());
+        // The archive commits before an old settings file can be compacted.
+        if (persisted) debouncedSave(key,lastSnapshot);
+        return;
+      }
       if (persisted) {
         const migrated = migrate ? migrate(persisted) : persisted;
         set({ ...migrated, ...(resetAfterHydrate ?? {}), _hasHydrated: true } as unknown as Partial<T>);

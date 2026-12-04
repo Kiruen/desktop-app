@@ -23,7 +23,7 @@ import {
   OpenAICompatibleTTSPlayer,
   XiaomiTTSPlayer,
 } from "../tts/tts-players";
-import type { ITTSPlayer, TTSConfig, TTSProfile } from "../tts/types";
+import type { ITTSPlayer, TTSPlaybackPhase, TTSConfig, TTSProfile } from "../tts/types";
 import { DEFAULT_TTS_CONFIG, normalizeTTSConfig } from "../tts/types";
 import { withPersist } from "./persist";
 
@@ -196,6 +196,7 @@ function syncProfileUpdatesFromLegacyFields(
 
 function detachAndStopPlayer(player: ITTSPlayer | null): void {
   if (!player) return;
+  player.onPreparation = undefined;
   player.onStateChange = undefined;
   player.onChunkChange = undefined;
   player.onError = undefined;
@@ -245,13 +246,18 @@ function startPlayback(
   let isStarting = true;
   _activeTTS = player;
 
+  player.onPreparation = (phase, index) => {
+    if (gen !== _sessionGeneration || get().playState === "paused") return;
+    if (index !== undefined) _sessionCurrentIndex = startIndex + index;
+    set({ playState: "loading", playbackPhase: phase, currentChunkIndex: _sessionCurrentIndex, activeSentence: "" });
+  };
   player.onStateChange = (playState) => {
     if (gen !== _sessionGeneration) return;
     if (isStarting && playState === "stopped") return;
     if (playState === "stopped") {
       _activeTTS = null;
     }
-    set({ playState });
+    set(playState === "stopped" ? { playState } : { playState, playbackPhase: playState });
   };
 
   player.onChunkChange = (chunkIndex, total) => {
@@ -265,7 +271,7 @@ function startPlayback(
     });
   };
 
-  player.onError = (error) => {
+  player.onError = (error, index) => {
     if (gen !== _sessionGeneration) return;
     if (allowEdgeFallback && config.engine === "edge") {
       console.warn(
@@ -281,14 +287,19 @@ function startPlayback(
       set({
         config: fallbackConfig,
         playState: "loading",
+          playbackPhase: "synthesizing",
         lastError: error.message,
       });
       startPlayback(segments, fallbackConfig, startIndex, set, get, false);
       return;
     }
     _activeTTS = null;
+    if (index !== undefined) _sessionCurrentIndex = startIndex + index;
     set({
+      currentChunkIndex: _sessionCurrentIndex,
+      activeSentence: "",
       playState: "stopped",
+      playbackPhase: "error",
       lastError: error.message,
     });
   };
@@ -300,6 +311,7 @@ function startPlayback(
     _sessionCurrentIndex = lastIndex;
     set({
       playState: "stopped",
+      playbackPhase: "ended",
       currentChunkIndex: lastIndex,
       totalChunks: _sessionSegments.length,
     });
@@ -329,6 +341,7 @@ function startPlayback(
 export interface TTSState {
   /** Current playback state */
   playState: TTSPlayState;
+  playbackPhase: TTSPlaybackPhase;
   /** Current text being spoken */
   currentText: string;
   activeSentence: string;
@@ -378,6 +391,7 @@ export const useTTSStore = create<TTSState>()(
     "tts",
     (set, get) => ({
       playState: "stopped",
+      playbackPhase: "idle",
       currentText: "",
       activeSentence: "",
       config: DEFAULT_TTS_CONFIG,
@@ -409,6 +423,7 @@ export const useTTSStore = create<TTSState>()(
         detachAndStopAllPlayers();
         set({
           playState: "loading",
+          playbackPhase: "synthesizing",
           lastError: null,
           currentText: sessionSegments.join(" "),
           activeSentence: "",
@@ -424,7 +439,7 @@ export const useTTSStore = create<TTSState>()(
         const { playState } = get();
         if (playState !== "playing" && playState !== "loading") return;
         _activeTTS?.pause();
-        set({ playState: "paused" });
+        set({ playState: "paused", playbackPhase: "paused" });
       },
 
       resume: () => {
@@ -443,7 +458,7 @@ export const useTTSStore = create<TTSState>()(
           const player = getDashScopeTTS();
           if (player.paused && config.dashscopeVoice === _dashscopeActiveVoice) {
             player.resume();
-            set({ playState: "playing" });
+            set({ playState: "playing", playbackPhase: "playing" });
             return;
           }
         }
@@ -461,6 +476,7 @@ export const useTTSStore = create<TTSState>()(
             _dashscopeActiveVoice = config.dashscopeVoice;
             set({
               playState: "loading",
+          playbackPhase: "synthesizing",
               currentChunkIndex: nextIndex,
               totalChunks: _sessionSegments.length,
             });
@@ -468,7 +484,7 @@ export const useTTSStore = create<TTSState>()(
             return;
           }
         }
-        set({ playState: "stopped" });
+        set({ playState: "stopped", playbackPhase: "idle" });
       },
 
       stop: () => {
@@ -481,6 +497,7 @@ export const useTTSStore = create<TTSState>()(
         _dashscopeActiveVoice = undefined;
         set({
           playState: "stopped",
+          playbackPhase: "idle",
           currentText: "",
       activeSentence: "",
           onEnd: null,
@@ -522,7 +539,7 @@ export const useTTSStore = create<TTSState>()(
           _sessionGeneration += 1;
           detachAndStopAllPlayers();
           _dashscopeActiveVoice = undefined;
-          set({ playState: "stopped" });
+          set({ playState: "stopped", playbackPhase: "idle" });
           return;
         }
 
@@ -555,7 +572,7 @@ export const useTTSStore = create<TTSState>()(
         const config = normalizeTTSConfig(get().config);
         const remainingSegments = _sessionSegments.slice(index);
         if (remainingSegments.length === 0) {
-          set({ playState: "stopped" });
+          set({ playState: "stopped", playbackPhase: "idle" });
           return;
         }
 
@@ -565,6 +582,8 @@ export const useTTSStore = create<TTSState>()(
         _sessionCurrentIndex = index;
         set({
           playState: "loading",
+          playbackPhase: "synthesizing",
+          lastError: null,
           currentChunkIndex: index,
           totalChunks: _sessionSegments.length,
         });

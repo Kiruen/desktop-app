@@ -15,6 +15,7 @@ import {
   buildXiaomiTTSMessages,
   buildXiaomiTTSUrl,
   fetchOpenAITTSAudio,
+  discardTTSAudio,
   isTTSAbortError,
 } from "./cloud-tts";
 import { fetchEdgeTTSAudio } from "./edge-tts";
@@ -30,9 +31,9 @@ export class BrowserTTSPlayer implements ITTSPlayer {
   private _speaking = false;
   private _paused = false;
   private currentUtterance: SpeechSynthesisUtterance | null = null;
-  private hasSpokenChunk = false;
   private startTimer?: ReturnType<typeof setTimeout>;
   private started = false;
+  private endTimer?: ReturnType<typeof setInterval>;
   private pausedAt = 0;
   private activeConfig?: TTSConfig;
 
@@ -62,7 +63,6 @@ export class BrowserTTSPlayer implements ITTSPlayer {
     this.currentIndex = 0;
     this._speaking = true;
     this._paused = false;
-    this.hasSpokenChunk = false;
     this.speakChunk(config);
   }
 
@@ -87,6 +87,7 @@ export class BrowserTTSPlayer implements ITTSPlayer {
 
   private speakChunk(config: TTSConfig, retry = false) {
     clearTimeout(this.startTimer);
+    clearInterval(this.endTimer);
     if (typeof window === "undefined" || !window.speechSynthesis) return;
     if (this.currentIndex >= this.chunks.length) {
       const onEnd = this.onEnd;
@@ -120,23 +121,48 @@ export class BrowserTTSPlayer implements ITTSPlayer {
       if (this.currentUtterance !== utt) return;
       clearTimeout(this.startTimer);
       this.started = true;
+      let lastActivity = Date.now();
+      let idleSince = 0;
+      const limit = 10_000 + Math.ceil((chunkText.length * 750) / Math.max(0.5, config.rate));
+      utt.onboundary = () => { lastActivity = Date.now(); };
+      this.endTimer = setInterval(() => {
+        if (this.currentUtterance !== utt) return;
+        const now = Date.now();
+        if (this._paused) {
+          lastActivity = now;
+          idleSince = 0;
+          return;
+        }
+        if (!synth.speaking && !synth.pending) {
+          if (!idleSince) idleSince = now;
+          if (now - idleSince >= 1000) advance();
+        } else {
+          idleSince = 0;
+          if (now - lastActivity > limit) {
+            this.stop();
+            this.onError?.(new Error("System TTS stopped reporting playback progress"));
+          }
+        }
+      }, 400);
       if (!this._paused) this.onStateChange?.("playing");
-      this.hasSpokenChunk = true;
       this.onChunkChange?.(this.currentIndex, this.chunks.length);
     };
 
-    utt.onend = () => {
+    const advance = () => {
       if (this.currentUtterance !== utt) return;
-      this.hasSpokenChunk = true;
+      clearInterval(this.endTimer);
       this.currentIndex++;
       if (this._speaking && !this._paused) {
         this.speakChunk(config);
       }
     };
 
+    utt.onend = advance;
+
     utt.onerror = (e) => {
       if (this.currentUtterance !== utt) return;
       clearTimeout(this.startTimer);
+      clearInterval(this.endTimer);
       if (e.error === "canceled" || e.error === "interrupted") {
         if (this._paused) return;
         if (!retry && !this.started) {
@@ -150,17 +176,8 @@ export class BrowserTTSPlayer implements ITTSPlayer {
         return;
       }
       console.error("[TTS] SpeechSynthesis error:", e.error);
-      if (!this.hasSpokenChunk && this.currentIndex === this.chunks.length - 1) {
-        this._speaking = false;
-        this._paused = false;
-        this.currentUtterance = null;
-        this.chunks = [];
-        this.onStateChange?.("stopped");
-        this.onError?.(new Error(`System TTS error: ${e.error}`));
-        return;
-      }
-      this.currentIndex++;
-      if (this._speaking) this.speakChunk(config);
+      this.stop();
+      this.onError?.(new Error(`System TTS error: ${e.error}`));
     };
     this.startTimer = setTimeout(() => {
       if (this.currentUtterance !== utt || this.started || this._paused) return;
@@ -202,6 +219,7 @@ export class BrowserTTSPlayer implements ITTSPlayer {
 
   stop() {
     clearTimeout(this.startTimer);
+    clearInterval(this.endTimer);
     this.currentUtterance = null;
     if (typeof window !== "undefined" && window.speechSynthesis) {
       const synth = window.speechSynthesis;
@@ -829,6 +847,25 @@ export class XiaomiTTSPlayer extends PCMStreamingTTSPlayer {
   }
 }
 
+function containsAudio(buffer: AudioBuffer): boolean {
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+    const samples = buffer.getChannelData(channel);
+    for (let i = 0; i < samples.length; i++) {
+      if (Math.abs(samples[i]) > 0.00001) return true;
+    }
+  }
+  return false;
+}
+
+function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
+    if (signal.aborted) cancel();
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+  });
+}
+
 class BufferedAudioTTSPlayer implements ITTSPlayer {
   private audioCtx: AudioContext | null = null;
   private gainNode: GainNode | null = null;
@@ -843,10 +880,20 @@ class BufferedAudioTTSPlayer implements ITTSPlayer {
   private lastNotifiedChunkIndex = -1;
   private totalChunks = 0;
   private runId = 0;
+  private clock = 0;
+  private lastAdvance = 0;
+  private recovering = false;
+  private audible = false;
+  private deadline = 0;
+  private waitingFor = "";
+  private pending: { index: number; phase: "synthesizing" | "decoding"; error?: Error } | null = null;
+  private reportedWait = "";
+
+  onPreparation?: ITTSPlayer["onPreparation"];
 
   onStateChange?: (state: "playing" | "paused" | "stopped") => void;
   onChunkChange?: (index: number, total: number) => void;
-  onError?: (error: Error) => void;
+  onError?: ITTSPlayer["onError"];
   onEnd?: () => void;
 
   constructor(private fetchAudio: (text: string, config: TTSConfig, signal?: AbortSignal) => Promise<Uint8Array>) {}
@@ -872,47 +919,157 @@ class BufferedAudioTTSPlayer implements ITTSPlayer {
     this.gainNode.connect(this.audioCtx.destination);
     this.scheduledEnd = 0;
 
-    this.checkEndTimer = setInterval(() => {
-      if (!this._playing || !this.audioCtx) return;
-      const current = resolveCurrentChunk(this.chunkBoundaries, this.audioCtx.currentTime);
-      if (current >= 0 && current !== this.lastNotifiedChunkIndex) {
-        this.lastNotifiedChunkIndex = current;
-        this.onChunkChange?.(current, this.totalChunks);
-      }
-      if (this.allChunksDone) {
-        if (!this.hasAudioData || this.audioCtx.currentTime >= this.scheduledEnd - 0.05) {
-          this.finishPlayback();
-        }
-      }
-    }, 200);
+    this.audible = false;
+    this.recovering = false;
+    this.clock = this.audioCtx.currentTime;
+    this.lastAdvance = Date.now();
+    this.checkEndTimer = setInterval(() => this.checkPlayback(myRun), 100);
+    this.wakeAudioContext(myRun);
 
     for (let i = 0; i < chunks.length; i++) {
       if (!this._playing || myRun !== this.runId) return;
       this.abortController = new AbortController();
+      const signal = this.abortController.signal;
+      let clipBytes: Uint8Array | undefined;
       try {
-        const bytes = await this.fetchAudio(chunks[i], config, this.abortController.signal);
+        this.waitingFor = "Speech synthesis timed out";
+        this.deadline = Date.now() + 45_000;
+        this.pending = { index: i, phase: "synthesizing" };
+        this.reportWaitIfDrained();
+        const bytes = await untilStopped(this.fetchAudio(chunks[i], config, signal), signal);
         if (!this._playing || myRun !== this.runId || !this.audioCtx || !this.gainNode) return;
-        const audioBuffer = await this.audioCtx.decodeAudioData(bytesToArrayBuffer(bytes));
+        clipBytes = bytes;
+        this.waitingFor = "Audio decoding timed out";
+        this.deadline = Date.now() + 8_000;
+        this.pending = { index: i, phase: "decoding" };
+        this.reportWaitIfDrained();
+        const audioBuffer = await untilStopped(this.audioCtx.decodeAudioData(bytesToArrayBuffer(bytes)), signal);
         if (!this._playing || myRun !== this.runId || !this.audioCtx || !this.gainNode) return;
         const source = this.audioCtx.createBufferSource();
         source.buffer = audioBuffer;
         source.connect(this.gainNode);
         const startAt = Math.max(this.audioCtx.currentTime, this.scheduledEnd);
+        if (!Number.isFinite(audioBuffer.duration) || audioBuffer.duration <= 0) {
+          throw new Error("Speech service returned an empty audio clip");
+        }
+        if (!containsAudio(audioBuffer)) throw new Error("Speech service returned a silent audio clip");
+        clipBytes = undefined;
         source.start(startAt);
+        this.deadline = 0;
+        this.pending = null;
+        this.reportedWait = "";
+        if (!this.hasQueuedAudio()) {
+          this.audible = false;
+          this.clock = this.audioCtx.currentTime;
+          this.lastAdvance = Date.now();
+          this.onPreparation?.("starting", i);
+        }
         this.scheduledEnd = startAt + audioBuffer.duration;
         this.hasAudioData = true;
         this.chunkBoundaries.push({ index: i, startAt });
-        if (i === 0) this.onStateChange?.("playing");
+
       } catch (err) {
-        if (!this._playing || myRun !== this.runId || isTTSAbortError(err)) return;
-        this.stop();
-        this.onError?.(err instanceof Error ? err : new Error(String(err)));
+        if (!this._playing || myRun !== this.runId) return;
+        if (clipBytes) discardTTSAudio(clipBytes);
+        this.deadline = 0;
+        const error = err instanceof Error ? err : new Error(String(err));
+        this.pending = { index: i, phase: this.pending?.phase ?? "synthesizing", error };
+        this.reportWaitIfDrained();
         return;
       }
     }
 
     if (myRun !== this.runId) return;
     this.allChunksDone = true;
+  }
+
+  private hasQueuedAudio(): boolean {
+    const ctx = this.audioCtx;
+    return !!ctx && this.hasAudioData && ctx.currentTime < this.scheduledEnd + (ctx.outputLatency || 0);
+  }
+
+  private reportWaitIfDrained(): boolean {
+    const pending = this.pending;
+    if (!pending || this.hasQueuedAudio() || this._paused) return false;
+    this.audible = false;
+    if (pending.error) {
+      this.failPlayback(pending.error.message, pending.index);
+    } else {
+      const key = pending.index + "/" + pending.phase;
+      if (this.reportedWait !== key) {
+        this.reportedWait = key;
+        this.onPreparation?.(pending.phase, pending.index);
+      }
+    }
+    return true;
+  }
+
+  private wakeAudioContext(run: number) {
+    const ctx = this.audioCtx;
+    if (!ctx || ctx.state === "running" || ctx.state === "closed" || this.recovering) return;
+    this.recovering = true;
+    // Issue resume in the initiating event; a media policy or an interrupted
+    // device may leave this promise pending indefinitely.
+    void ctx.resume().catch(error => {
+      if (run === this.runId && !this._paused) this.failPlayback(String(error));
+    }).finally(() => {
+      if (run === this.runId) this.recovering = false;
+    });
+  }
+
+  private checkPlayback(run: number) {
+    const ctx = this.audioCtx;
+    if (!ctx || run !== this.runId || !this._playing) return;
+    const now = Date.now();
+    if (this.deadline && now >= this.deadline) {
+      this.deadline = 0;
+      this.abortController?.abort(new Error(this.waitingFor));
+      return;
+    }
+    if (this._paused) return;
+    if (ctx.state === "closed") {
+      this.failPlayback("Audio output was closed");
+      return;
+    }
+    if (this.reportWaitIfDrained()) return;
+    if (!this.hasAudioData) {
+      if (this.allChunksDone) this.finishPlayback();
+      return;
+    }
+    const currentTime = ctx.currentTime;
+    if (currentTime > this.clock && ctx.state === "running") {
+      this.clock = currentTime;
+      this.lastAdvance = now;
+      if (!this.audible) {
+        this.audible = true;
+        this.onStateChange?.("playing");
+        if (run !== this.runId) return;
+      }
+      const index = resolveCurrentChunk(this.chunkBoundaries, currentTime);
+      if (index >= 0 && index !== this.lastNotifiedChunkIndex) {
+        this.lastNotifiedChunkIndex = index;
+        this.onChunkChange?.(index, this.totalChunks);
+        if (run !== this.runId) return;
+      }
+    } else if (now - this.lastAdvance >= 5_000) {
+      this.failPlayback("Audio output clock is stalled. Check the output device and retry playback.");
+      return;
+    } else if (ctx.state !== "running") {
+      if (this.audible) {
+        this.audible = false;
+        this.onPreparation?.("starting");
+      }
+      this.wakeAudioContext(run);
+    }
+    if (this.allChunksDone && currentTime >= this.scheduledEnd + (ctx.outputLatency || 0)) {
+      this.finishPlayback();
+    }
+  }
+
+  private failPlayback(message: string, index = Math.max(0, this.lastNotifiedChunkIndex)) {
+    const notify = this.onError;
+    this.stop();
+    notify?.(new Error(message), index);
   }
 
   private finishPlayback() {
@@ -930,20 +1087,26 @@ class BufferedAudioTTSPlayer implements ITTSPlayer {
 
   pause() {
     if (!this._playing || this._paused) return;
-    this.audioCtx?.suspend();
+    void this.audioCtx?.suspend().catch(() => {});
     this._paused = true;
     this.onStateChange?.("paused");
   }
 
   resume() {
     if (!this._playing || !this._paused) return;
-    this.audioCtx?.resume();
     this._paused = false;
-    this.onStateChange?.("playing");
+    this.audible = false;
+    this.lastAdvance = Date.now();
+    this.onPreparation?.(this.hasAudioData ? "starting" : "synthesizing");
+    this.wakeAudioContext(this.runId);
   }
 
   stop() {
     this.runId += 1;
+    this.deadline = 0;
+    this.pending = null;
+    this.reportedWait = "";
+    this.recovering = false;
     this.abortController?.abort();
     this.abortController = null;
     if (this.checkEndTimer) {
@@ -1010,9 +1173,10 @@ export class OpenAICompatibleTTSPlayer implements ITTSPlayer {
   private bufferedPlayer = new BufferedAudioTTSPlayer(fetchOpenAITTSAudio);
   private activePlayer: ITTSPlayer = this.bufferedPlayer;
 
+  onPreparation?: ITTSPlayer["onPreparation"];
   onStateChange?: (state: "playing" | "paused" | "stopped") => void;
   onChunkChange?: (index: number, total: number) => void;
-  onError?: (error: Error) => void;
+  onError?: ITTSPlayer["onError"];
   onEnd?: () => void;
 
   get paused() {
@@ -1024,8 +1188,9 @@ export class OpenAICompatibleTTSPlayer implements ITTSPlayer {
       config.openaiTtsEndpoint === "chat-completions" && config.openaiTtsFormat === "pcm16"
         ? this.pcmPlayer
         : this.bufferedPlayer;
+    this.activePlayer.onPreparation = (phase, index) => this.onPreparation?.(phase, index);
     this.activePlayer.onStateChange = (state) => this.onStateChange?.(state);
-    this.activePlayer.onError = error => this.onError?.(error);
+    this.activePlayer.onError = (error, index) => this.onError?.(error, index);
     this.activePlayer.onChunkChange = (index, total) => this.onChunkChange?.(index, total);
     this.activePlayer.onEnd = () => this.onEnd?.();
     return this.activePlayer.speak(text, config);

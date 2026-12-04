@@ -1,4 +1,4 @@
-import { ImportPdfButton } from "@/components/home/DesktopImportActions";
+import { BookImportActions } from "@/components/home/DesktopImportActions";
 import { FileText } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -14,8 +14,8 @@ export function ImportDropZone({ isDragOver }: { isDragOver: boolean }) {
         }
       >
         <FileText aria-hidden="true" className="mb-5 size-12 text-muted-foreground" />
-        <p className="mb-4 text-sm text-muted-foreground">{t("home.dropPdf")}</p>
-        <ImportPdfButton className="flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90" />
+        <p className="mb-4 text-sm text-muted-foreground">{t("home.dropToUpload")}</p>
+        <BookImportActions className="flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90" />
       </div>
     </div>
   );

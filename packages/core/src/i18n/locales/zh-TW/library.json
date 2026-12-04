@@ -149,9 +149,10 @@
     "bookNotFound": "書籍不存在"
   },
   "home": {
-    "importPdf": "匯入 PDF",
-    "dropPdf": "將 PDF 檔案拖曳到這裡即可匯入。",
-    "importPdfFailed": "無法匯入 PDF。",
+    "importFolder": "匯入資料夾",
+    "importFolderHint": "匯入所選資料夾內第一層的電子書。",
+    "noImportableBooks": "找不到可匯入的電子書。",
+    "importBooksFailed": "無法匯入電子書。",
     "library": "書庫",
     "addBook": "新增書籍",
     "foundBooks": "找到 {{count}} 本關於 '{{query}}' 的書",
@@ -159,7 +160,7 @@
     "tryDifferentSearch": "試試其他搜尋詞",
     "emptyLibrary": "書庫是空的，匯入書籍開始閱讀吧",
     "dropToUpload": "拖曳書籍到這裡上傳",
-    "supportedFormat": "支援格式：.epub、.pdf、.mobi、.azw、.azw3、.fb2、.fbz、.cbz",
+    "supportedFormat": "支援格式：.epub、.pdf、.mobi、.azw、.azw3、.fb2、.fbz、.cbz、.cbr、.txt、.umd",
     "importBooks": "匯入書籍",
     "new": "新書",
     "complete": "已讀完",

@@ -1,3 +1,4 @@
+import { SpeechVoicePicker } from "./SpeechVoicePicker";
 import { Button } from "@/components/ui/button";
 import { PasswordInput } from "@/components/ui/password-input";
 import {
@@ -176,6 +177,7 @@ export function FooterBar({
               </div>
             </div>
 
+                <SpeechVoicePicker />
             {/* Voice selection */}
             {config.engine === "edge" ? (
               <div className="flex items-center gap-3">

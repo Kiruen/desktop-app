@@ -1,3 +1,4 @@
+import { SpeechVoicePicker } from "../reader/SpeechVoicePicker";
 import { listSpeechCatalog } from "@app/core/tts";
 import { Button } from "@/components/ui/button";
 import { PasswordInput } from "@/components/ui/password-input";
@@ -201,6 +202,7 @@ export function TTSSettings() {
 
   return (
     <div className="space-y-4 p-4 pt-3">
+      <SpeechVoicePicker />
       <section className="rounded-lg bg-muted/60 p-4">
         <div className="mb-4 flex items-center justify-between gap-3">
           <div>
@@ -491,7 +493,7 @@ export function TTSSettings() {
             <>
               <div className="flex items-center gap-3"><Button variant="secondary" size="sm" onClick={loadCatalog}>{i18n.language.startsWith("zh")?"获取模型和音色":"Load models and voices"}</Button><span role="status" className="text-xs">{catalogStatus}</span></div>
               <datalist id="speech-models">{catalog.models.map(id=><option key={id} value={id}/>)}</datalist>
-              <datalist id="speech-voices">{catalog.voices.map(id=><option key={id} value={id}/>)}</datalist>
+
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-2">
                   <span className="text-sm text-foreground">{t("tts.baseUrl", "Base URL")}</span>
@@ -539,10 +541,10 @@ export function TTSSettings() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <span className="text-sm text-foreground">{t("tts.voice")}</span>
+                  <span className="text-sm text-foreground">{i18n.language.startsWith("zh")?"自定义音色 ID":"Custom voice ID"}</span>
                   <input
                     className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                    list="speech-voices" aria-label={t("tts.voice")}
+                    aria-label={i18n.language.startsWith("zh")?"自定义音色 ID":"Custom voice ID"}
                     value={config.openaiTtsVoice}
                     onChange={(e) => {
                       updateActiveProfile({ voice: e.target.value });

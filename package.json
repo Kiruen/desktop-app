@@ -21,7 +21,8 @@
       "@types/react": "19.1.17"
     },
     "patchedDependencies": {
-      "@langchain/core": "patches/@langchain__core.patch"
+      "@langchain/core": "patches/@langchain__core.patch",
+      "pdfjs-dist@5.5.207": "patches/pdfjs-dist@5.5.207.patch"
     }
   },
   "packageManager": "pnpm@9.15.0"

@@ -2,11 +2,15 @@
 import io
 import json
 import os
+import re
 import threading
 import time
 import wave
 from pathlib import Path
 
+from pronunciation import spoken_text
+
+import av
 import numpy as np
 import sherpa_onnx
 from fastapi import FastAPI, HTTPException, Response
@@ -44,16 +48,63 @@ def models():
 def catalog():
     return {"voices":voices}
 
+def passages(text, limit=160):
+    # Bound input to the duration predictor, including paragraphs with no full stop.
+    while len(text) > limit:
+        boundary = max((m.end() for m in re.finditer(r"[。！？.!?；;，,、\s]", text[:limit])), default=limit)
+        yield text[:boundary]
+        text = text[boundary:]
+    if text:
+        yield text
+
+
+def adjust_tempo(pcm, sample_rate, rate):
+    if rate == 1:
+        return pcm.tobytes()
+    frame = av.AudioFrame.from_ndarray(pcm.reshape(1, -1), format="s16", layout="mono")
+    frame.sample_rate = sample_rate
+    frame.pts = 0
+    graph = av.filter.Graph()
+    source = graph.add_abuffer(sample_rate=sample_rate, format="s16", layout="mono")
+    tempo = graph.add("atempo", str(rate))
+    output = graph.add("abuffersink")
+    source.link_to(tempo)
+    tempo.link_to(output)
+    graph.configure()
+    source.push(frame)
+    source.push(None)
+    parts = []
+    try:
+        while True:
+            parts.append(output.pull().to_ndarray().tobytes())
+    except av.error.EOFError:
+        return b"".join(parts)
+
+
+def speech_samples(text, voice, rate):
+    sid = voices.index(voice)
+    parts = []
+    for part in passages(spoken_text(text, voice)):
+        if not part.strip():
+            continue
+        with gate:
+            audio = engine.generate(part, sid=sid, speed=1.0)
+        parts.append(np.asarray(audio.samples, dtype=np.float32))
+    if not parts:
+        return b"", 24000
+    # Preserve phonemes at faster listening rates by changing tempo after synthesis.
+    pcm = np.clip(np.concatenate(parts) * 32767, -32768, 32767).astype("<i2")
+    return adjust_tempo(pcm, audio.sample_rate, rate), audio.sample_rate
+
+
 @app.post("/v1/audio/speech")
 def speak(request: Speech):
     if request.model not in (model_id, "kokoro") or request.voice not in voices:
         raise HTTPException(422, "Unknown model or voice")
     if request.response_format not in ("wav","pcm"):
         raise HTTPException(422, "Supported formats: wav, pcm")
-    with gate:
-        started = time.perf_counter()
-        audio = engine.generate(request.input, sid=voices.index(request.voice), speed=request.speed)
-    samples = np.clip(np.asarray(audio.samples)*32767,-32768,32767).astype("<i2").tobytes()
+    started = time.perf_counter()
+    samples, sample_rate = speech_samples(request.input, request.voice, request.speed)
     if not samples:
         raise HTTPException(422,"No speech produced")
     headers = {"X-Synthesis-Ms": str(round((time.perf_counter()-started)*1000))}
@@ -61,6 +112,6 @@ def speak(request: Speech):
         return Response(samples,media_type="application/octet-stream",headers=headers)
     buf=io.BytesIO()
     with wave.open(buf,"wb") as output:
-        output.setparams((1,2,audio.sample_rate,0,"NONE","not compressed"))
+        output.setparams((1,2,sample_rate,0,"NONE","not compressed"))
         output.writeframes(samples)
     return Response(buf.getvalue(),media_type="audio/wav",headers=headers)

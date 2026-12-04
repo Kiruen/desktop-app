@@ -15,19 +15,21 @@ export function OcrQueue({
   total,
   viewer,
   story,
+  pauseWork = false,
 }: {
   book: string;
   page: number;
   total: number;
   story: boolean;
+  pauseWork?: boolean;
   viewer: React.RefObject<FoliateViewerHandle | null>;
 }) {
   const opts = useOcrOptions(),
     { ready, jobs } = useOcrJobs();
   useEffect(() => {
     if (!opts.enabled || !ready || !total || page < 1 || !viewer.current) return;
-    if (story && opts.engine === "llm") {
-      useOcrJobs.setState({ status: "等待说书释放模型" });
+    if (pauseWork || (story && opts.engine === "llm")) {
+      useOcrJobs.setState({ status: pauseWork ? "等待当前页面就绪" : "等待说书释放模型" });
       return;
     }
     const ctrl = new AbortController();
@@ -55,7 +57,8 @@ export function OcrQueue({
       };
       try {
         useOcrJobs.setState({ status: "检查第 " + target + " 页" });
-        const image = await viewer.current?.scanImage(target - 1);
+        const scanSignal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(25000)]);
+        const image = await viewer.current?.scanImage(target - 1, scanSignal);
         if (image && !ctrl.signal.aborted) {
           useOcrJobs.setState({ status: "正在识别第 " + target + " 页" });
           job.lines = await recognize(
@@ -79,6 +82,6 @@ export function OcrQueue({
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [book, page, total, viewer, opts, ready, jobs, story]);
+  }, [book, page, total, viewer, opts, ready, jobs, story, pauseWork]);
   return null;
 }

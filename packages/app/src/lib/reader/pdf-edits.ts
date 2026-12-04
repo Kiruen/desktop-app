@@ -35,6 +35,39 @@ export interface PdfMark {
   points: Point[];
   boxes?: LineBox[];
   text: string;
+  author?: string;
+  createdAt?: number;
+  modifiedAt?: number;
+}
+
+export function newPdfMark(mark: PdfMark, author: string): PdfMark {
+  const now = Date.now();
+  return { ...mark, author, createdAt: now, modifiedAt: now };
+}
+
+/** Hit-test in screen pixels so ink and thin lines remain selectable at any zoom. */
+export function hitsPdfMark(mark: PdfMark, x: number, y: number, width: number, height: number) {
+  const first = mark.points[0], last = mark.points[mark.points.length - 1];
+  if (mark.kind === "note") {
+    return Math.hypot((x - first[0] * width) / width * 1000, (y - first[1] * height) / height * 1000) <= 13;
+  }
+  if (mark.kind === "ink" || mark.kind === "line") {
+    return mark.points.some((b, i) => {
+      const a = mark.points[Math.max(0, i - 1)];
+      const ax = a[0] * width, ay = a[1] * height;
+      const dx = b[0] * width - ax, dy = b[1] * height - ay;
+      const t = Math.max(0, Math.min(1, ((x-ax)*dx + (y-ay)*dy) / (dx*dx + dy*dy || 1)));
+      return Math.hypot(x-ax-t*dx, y-ay-t*dy) <= 5;
+    });
+  }
+  if (mark.kind === "ellipse") {
+    const rx = Math.abs(last[0] - first[0]) * width / 2 + 3;
+    const ry = Math.abs(last[1] - first[1]) * height / 2 + 3;
+    return ((x - (first[0]+last[0])*width/2)/rx)**2 + ((y - (first[1]+last[1])*height/2)/ry)**2 <= 1;
+  }
+  const boxes = mark.boxes?.length ? mark.boxes : [[Math.min(first[0],last[0]), Math.min(first[1],last[1]), Math.max(first[0],last[0]), Math.max(first[1],last[1])]];
+  return boxes.some(([left, top, right, bottom]) =>
+    x >= left*width-3 && x <= right*width+3 && y >= top*height-3 && y <= bottom*height+3);
 }
 export function parsePageOrder(value: string, total: number): number[] {
   if (!value.trim()) return Array.from({ length: total }, (_, i) => i);
@@ -60,7 +93,7 @@ export async function editPdf(
   turn: number,
   title: string,
 ) {
-  const { PDFDocument, PDFHexString, degrees } = await import("pdf-lib");
+  const { PDFDocument, PDFHexString, PDFString, degrees } = await import("pdf-lib");
   const src = await PDFDocument.load(bytes);
   const pages = src.getPages();
   for (const mark of marks) {
@@ -114,6 +147,9 @@ export async function editPdf(
       ...(mark.kind === "line" ? { L: points.flat(), Border:[0,0,1.5] } : {}),
       NM: PDFHexString.fromText(mark.id),
       Contents: PDFHexString.fromText(mark.text),
+      ...(mark.author ? { T: PDFHexString.fromText(mark.author) } : {}),
+      ...(mark.createdAt ? { CreationDate: PDFString.fromDate(new Date(mark.createdAt)) } : {}),
+      ...(mark.modifiedAt ? { M: PDFString.fromDate(new Date(mark.modifiedAt)) } : {}),
       ...(mark.kind === "ink" ? { InkList: [points.flat()], Border: [0, 0, 1.5] } : {}),
       ...(["highlight", "underline", "strike"].includes(mark.kind) ? { QuadPoints: quad } : {}),
       ...(mark.kind === "highlight" ? { CA: 0.35 } : {}),

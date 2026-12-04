@@ -12,6 +12,7 @@ export const spokenStory = "The silver key unlocks a surprising mystery.";
 export const summary = "The clockmaker discovered a mysterious key.";
 
 interface CommandArgs {
+  options?: { directory?: boolean };
   path?: string;
   paths?: string[];
   fromPath?: string;
@@ -22,12 +23,23 @@ interface CommandArgs {
   query?: string;
   values?: Array<string | number | null>;
   body?: number[];
+  bodyText?: string;
+  base64?: string;
   url?: string;
 }
 
-export async function installDesktopFixture(page: Page, options: { storyteller?: boolean; live?: boolean; inputMode?: "image" | "smart" | "text"; prefetch?: boolean; double?: boolean; pdfPath?: string; personaPrompt?: string; gpuSpeech?: boolean } = {}) {
+interface ImportFixture {
+  files?: Record<string, Buffer>;
+  folders?: string[];
+  deniedFolder?: string;
+  choose: (directory: boolean) => string | string[] | null;
+}
+
+export async function installDesktopFixture(page: Page, options: { imports?: ImportFixture; storyteller?: boolean; live?: boolean; inputMode?: "image" | "smart" | "text"; prefetch?: boolean; double?: boolean; pdfPath?: string; personaPrompt?: string; gpuSpeech?: boolean | { rate: number; voice?: string }; storyArchiveFixture?: unknown; storyOcr?: () => Promise<unknown>; storyChunkDelayMs?: number; speechStartDelayMs?: number; storyNarration?: string } = {}) {
   const files = new Map<string, Buffer>([[fixturePath, options.pdfPath ? readFileSync(options.pdfPath) : makePdf()]]);
   const directories = new Set<string>(["/", root, "/fixtures"]);
+  for (const [path, buffer] of Object.entries(options.imports?.files ?? {})) files.set(path, buffer);
+  for (const folder of options.imports?.folders ?? []) directories.add(folder);
   const databases = new Map<string, DatabaseSync>();
   const unknownCommands: string[] = [];
   const storyRequests: unknown[] = [];
@@ -79,11 +91,17 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
     })));
   }
 
+  if (options.storyArchiveFixture) files.set(root+"/app-store/storyteller.json",Buffer.from(JSON.stringify(options.storyArchiveFixture)));
   if(options.gpuSpeech) {
+    const voice = typeof options.gpuSpeech === "object" ? options.gpuSpeech.voice : undefined;
     files.set(root+"/app-store/tts.json",Buffer.from(JSON.stringify({config:{
-      engine:"openai-compatible",activeProfileId:"lan-kokoro",rate:1,
+      engine:"openai-compatible",activeProfileId:"lan-kokoro",rate:typeof options.gpuSpeech === "object" ? options.gpuSpeech.rate : 1,
+      ...(voice ? {profiles: [{id: "lan-kokoro", provider: "openai-compatible", voice}]} : {}),
     }})));
     await page.exposeFunction("__fixtureGpu",async (data:number[])=>{
+      if (voice && JSON.parse(Buffer.from(data).toString("utf8")).voice !== voice) {
+        throw Error("Unexpected GPU speech voice");
+      }
       const response=await fetch("http://192.168.0.137:8880/v1/audio/speech",{
         method:"POST",headers:{"content-type":"application/json"},body:Buffer.from(data),
       });
@@ -137,7 +155,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
   const liveRequests = new Map<string, AbortController>();
   if (options.live) {
     await page.exposeFunction("__liveOllama", async (
-      request: { url: string; method: string; body?: number[]; requestId: string }, channel: number,
+      request: { url: string; method: string; body?: number[]; bodyText?: string; requestId: string }, channel: number,
     ) => {
       const url = new URL(request.url);
       if (url.origin !== new URL(aiBaseUrl).origin ||
@@ -151,7 +169,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
         (window as any).__fixtureChannel(id, event);
       }, [channel, { index: index++, message }] as const);
       try {
-        const body = request.body ? Buffer.from(request.body).toString("utf8") : undefined;
+        const body = request.bodyText ?? (request.body ? Buffer.from(request.body).toString("utf8") : undefined);
         if (url.pathname === "/api/chat" && body) storyRequests.push(JSON.parse(body));
         const response = await fetch(url, { method: request.method, body, headers: { "content-type": "application/json" }, signal: controller.signal });
         await emit({ event: "start", data: { status: response.status, statusText: response.statusText, headers: [...response.headers] } });
@@ -169,6 +187,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
     command: string,
     args: CommandArgs | number[] = {},
     rawPath?: string,
+    rawOptions?: string,
   ) => {
     const params = Array.isArray(args) ? {} : args;
     const path = rawPath ? decodeURIComponent(rawPath) : params.path ?? "";
@@ -187,6 +206,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
       }
       case "reading_artifact": return "fixture-artifact";
       case "recognize_story_lines":
+        if (options.storyOcr) return options.storyOcr();
         return options.pdfPath && options.pdfPath === process.env.STORY_SCAN_PDF && process.env.STORY_OCR_RESULT
           ? JSON.parse(readFileSync(process.env.STORY_OCR_RESULT, "utf8")) : [];
       case "cancel_local_http":
@@ -203,7 +223,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
         return posix.dirname(path);
       case "plugin:dialog|save": return "/fixtures/edited.pdf";
       case "plugin:dialog|open":
-        return [fixturePath];
+        return options.imports ? options.imports.choose(Boolean(params.options?.directory)) : [fixturePath];
       case "plugin:fs|exists":
         return files.has(path) || directories.has(path);
       case "plugin:fs|mkdir":
@@ -216,18 +236,27 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
       case "plugin:fs|write_text_file":
         files.set(path, Buffer.from(Array.isArray(args) ? args : params.content ?? ""));
         return null;
-      case "plugin:fs|write_file":
-        files.set(path, Buffer.from(Array.isArray(args) ? args : Object.values(params.data ?? {})));
+      case "plugin:fs|write_file": {
+        const bytes = typeof params.base64 === "string" ? Buffer.from(params.base64, "base64") :
+          Buffer.from(Array.isArray(args) ? args : Object.values(params.data ?? {}));
+        const append = rawOptions && rawOptions !== "undefined" && JSON.parse(rawOptions).append;
+        files.set(path, append ? Buffer.concat([files.get(path) ?? Buffer.alloc(0), bytes]) : bytes);
         return null;
+      }
       case "plugin:fs|copy_file":
         files.set(params.toPath!, Buffer.from(read(params.fromPath!)));
         return null;
       case "plugin:fs|remove":
         files.delete(path);
+        if (directories.delete(path)) {
+          for (const file of files.keys()) if (file.startsWith(path + "/")) files.delete(file);
+          for (const dir of directories) if (dir.startsWith(path + "/")) directories.delete(dir);
+        }
         return null;
       case "plugin:fs|read_dir":
-        return [...files.keys()].filter((name) => posix.dirname(name) === path).map((name) => ({
-          name: posix.basename(name), isFile: true, isDirectory: false, isSymlink: false,
+        if (options.imports?.deniedFolder === path) throw new Error("Permission denied");
+        return [...files.keys(), ...directories].filter(name => name !== path && posix.dirname(name) === path).map(name => ({
+          name: posix.basename(name), isFile: files.has(name), isDirectory: directories.has(name), isSymlink: false,
         }));
       case "plugin:sql|load":
         db(params.db!);
@@ -252,10 +281,10 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
         if (url.origin !== aiBaseUrl || url.pathname !== "/v1/chat/completions") {
           throw new Error("Unexpected fixture model request: " + url);
         }
-        const body = JSON.parse(Buffer.from(params.body ?? []).toString("utf8"));
+        const body = JSON.parse(params.bodyText ?? Buffer.from(params.body ?? []).toString("utf8"));
         storyRequests.push(body);
         const source = JSON.stringify(body.messages.at(-1)?.content);
-        const narration = source.includes(thirdPage) ? thirdPage : source.includes(secondPage) ? secondPage : spokenStory;
+        const narration = options.storyNarration ?? (source.includes(thirdPage) ? thirdPage : source.includes(secondPage) ? secondPage : spokenStory);
         const chunk = (delta: Record<string, string>, reason: string | null) =>
           "data: " + JSON.stringify({
             id: "fixture-completion",
@@ -265,9 +294,12 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
           }) + "\n\n";
         return {
           status: 200,
-          body: chunk({ content: narration + "\n" }, null) +
+          chunks: [
+            chunk({ content: narration.slice(0, 14) }, null),
+            chunk({ content: narration.slice(14) + "\n" }, null),
             chunk({ content: "---SUMMARY---\n" + summary + "\n---HOOK---\nThe lock is nearby." }, null) +
-            chunk({}, "stop") + "data: [DONE]\n\n",
+              chunk({}, "stop") + "data: [DONE]\n\n",
+          ],
         };
       }
       case "plugin:event|listen":
@@ -293,9 +325,9 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
     }
   });
 
-  await page.addInitScript((realSpeech) => {
+  await page.addInitScript(({ realSpeech, storyChunkDelayMs, speechStartDelayMs }) => {
     const fixture = window as typeof window & {
-      __desktopFixtureInvoke: (command: string, args: unknown, path?: string) => Promise<any>;
+      __desktopFixtureInvoke: (command: string, args: unknown, path?: string, rawOptions?: string) => Promise<any>;
       __fixtureSpeech: { utterances: string[]; controls: string[] };
     };
     localStorage.setItem("app-reader-toolbar-pinned", "true");
@@ -322,6 +354,13 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
         convertFileSrc: (path: string) => location.origin + "/__fixture_assets__/" + encodeURIComponent(path),
         async invoke(command: string, args: unknown = {}, options?: { headers?: HeadersInit }) {
           const headers = new Headers(options?.headers);
+          // Playwright transports each numeric array item separately. Actual Tauri uses a binary IPC body.
+          if (command === "plugin:fs|write_file" && args instanceof Uint8Array) {
+            let binary = "";
+            for (let i = 0; i < args.length; i += 8192) binary += String.fromCharCode(...args.subarray(i, i + 8192));
+            return fixture.__desktopFixtureInvoke(command, { base64: btoa(binary) },
+              headers.get("path") ?? undefined, headers.get("options") ?? undefined);
+          }
           const payload = args instanceof Uint8Array ? [...args] : args;
           const gpu = window as any;
           if(command==="plugin:http|fetch" && gpu.__fixtureGpu && (payload as any).clientConfig.url==="http://192.168.0.137:8880/v1/audio/speech"){
@@ -351,16 +390,19 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
             const id = Number(onEvent.toJSON().split(":").at(-1));
             if ((window as any).__liveOllama) return (window as any).__liveOllama(request, id);
             const result = await fixture.__desktopFixtureInvoke(command, request);
-            const events = [
-              { event: "start", data: { status: result.status, statusText: "Fixture", headers: [["content-type", "text/event-stream"]] } },
-              { event: "chunk", data: [...new TextEncoder().encode(result.body)] },
-              { event: "end" },
-            ];
-            for (const [index, message] of events.entries()) callbacks.get(id)?.({ index, message });
-            callbacks.get(id)?.({ index: events.length, end: true });
+            callbacks.get(id)?.({ index: 0, message: { event: "start", data: {
+              status: result.status, statusText: "Fixture", headers: [["content-type", "text/event-stream"]],
+            } } });
+            const chunks: string[] = storyChunkDelayMs ? result.chunks : [result.chunks.join("")];
+            for (const [index, chunk] of chunks.entries()) {
+              if (index > 0) await new Promise(resolve => setTimeout(resolve, storyChunkDelayMs));
+              callbacks.get(id)?.({ index: index + 1, message: { event: "chunk", data: [...new TextEncoder().encode(chunk)] } });
+            }
+            callbacks.get(id)?.({ index: chunks.length + 1, message: { event: "end" } });
+            callbacks.get(id)?.({ index: chunks.length + 2, end: true });
             return;
           }
-          return fixture.__desktopFixtureInvoke(command, payload, headers.get("path") ?? undefined);
+          return fixture.__desktopFixtureInvoke(command, payload, headers.get("path") ?? undefined, headers.get("options") ?? undefined);
         },
       },
     });
@@ -395,7 +437,7 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
           if (current !== utterance) return;
           utterances.push(utterance.text);
           utterance.dispatchEvent(new SpeechSynthesisEvent("start", { utterance }));
-        }, 0);
+        }, speechStartDelayMs);
       },
       cancel() {
         controls.push("cancel");
@@ -412,20 +454,38 @@ export async function installDesktopFixture(page: Page, options: { storyteller?:
       },
     });
     Object.defineProperty(window, "speechSynthesis", { configurable: true, value: speech });
-  }, Boolean(options.live && process.env.OLLAMA_REAL_VOICE));
+  }, {
+    realSpeech: Boolean(options.live && process.env.OLLAMA_REAL_VOICE),
+    storyChunkDelayMs: options.storyChunkDelayMs ?? 0,
+    speechStartDelayMs: options.speechStartDelayMs ?? 0,
+  });
 
-  const cachedNarrations = () => {
-    const file = files.get(root + "/app-store/storyteller.json");
-    const cache = file ? JSON.parse(file.toString("utf8")).cachedPagesByBook ?? {} : {};
-    return Object.values(cache).flatMap(pages => Object.values(pages as Record<string, unknown>));
+  const cachedNarrations = async () => {
+    return page.evaluate(async () => {
+      const databases = await indexedDB.databases();
+      if (!databases.some(entry => entry.name === "reading-model-turns")) return [];
+      return new Promise<unknown[]>((resolve,reject) => {
+        const request = indexedDB.open("reading-model-turns");
+        request.onsuccess = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains("pages")) { db.close(); resolve([]); return; }
+          const result = db.transaction("pages").objectStore("pages").getAll();
+          result.onsuccess = () => {db.close();resolve(result.result.map(row=>row.page));};
+          result.onerror = () => {db.close();reject(result.error);};
+        };
+        request.onerror = () => reject(request.error);
+      });
+    });
   };
   return {
+    narrationSettingsFile: () => read(root+"/app-store/storyteller.json").toString("utf8"),
     unknownCommands,
     storyRequests,
     cachedNarrations,
+    filePaths: () => [...files.keys()],
     exportedPdf: () => files.get("/fixtures/edited.pdf"),
     settings: () => JSON.parse(read(root + "/app-store/storyteller.json").toString("utf8")).settings,
-    savedNarrations: () => cachedNarrations().length,
+    savedNarrations: async () => (await cachedNarrations()).length,
     books() {
       return [...databases.values()].flatMap((database) => database.prepare(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'books'",

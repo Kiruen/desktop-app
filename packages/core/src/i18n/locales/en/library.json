@@ -162,9 +162,10 @@
     "bookNotFound": "Book not found"
   },
   "home": {
-    "importPdf": "Import PDF",
-    "dropPdf": "Drop PDF files here to import them.",
-    "importPdfFailed": "Unable to import PDF.",
+    "importFolder": "Import Folder",
+    "importFolderHint": "Import books directly inside the selected folder.",
+    "noImportableBooks": "No supported books were found.",
+    "importBooksFailed": "Unable to import books.",
     "library": "Library",
     "addBook": "Add Book",
     "foundBooks": "Found {{count}} book(s) for '{{query}}'",
@@ -172,7 +173,7 @@
     "tryDifferentSearch": "Try a different search term",
     "emptyLibrary": "Your library is empty, import books to start reading",
     "dropToUpload": "Drop books here to upload",
-    "supportedFormat": "Supported formats: .epub, .pdf, .mobi, .azw, .azw3, .fb2, .fbz, .cbz",
+    "supportedFormat": "Supported formats: .epub, .pdf, .mobi, .azw, .azw3, .fb2, .fbz, .cbz, .cbr, .txt, .umd",
     "importBooks": "Import Books",
     "new": "New",
     "complete": "Complete",

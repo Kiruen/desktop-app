@@ -1,5 +1,5 @@
 // Read horizontal text bands in page coordinates. Label a copy for the vision model.
-export function labelScanParagraphs(canvas, quality) {
+export function labelScanParagraphs(canvas, quality, scanOnly = false) {
   const { width, height } = canvas;
   const context = canvas.getContext("2d");
   const pixels = context.getImageData(0, 0, width, height).data;
@@ -31,6 +31,23 @@ export function labelScanParagraphs(canvas, quality) {
   const median = values => values.sort((a,b) => a-b)[Math.floor(values.length / 2)] ?? 0;
   const glyph = median(rows.map(row => row.bottom - row.top + 1));
   const margin = median(rows.map(row => row.left));
+  const scanMargins = [];
+  if (scanOnly && paper >= 210 && rows.length >= 8) {
+    const smallTop = row => row.bottom < height * 0.13 &&
+      row.bottom - row.top + 1 < glyph * 0.9 && row.right - row.left < width * 0.55;
+    const firstBody = rows.findIndex(row => !smallTop(row));
+    if (firstBody > 0 && firstBody <= 2 && rows[firstBody].top - rows[firstBody - 1].bottom > glyph * 1.8) {
+      for (const row of rows.splice(0, firstBody)) {
+        const x = Math.max(0, row.left - 3);
+        const y = Math.max(0, row.top - 3);
+        const w = row.right - x + 4;
+        const h = row.bottom - y + 4;
+        context.fillStyle = "white";
+        context.fillRect(x, y, w, h);
+        scanMargins.push({ x: x / width, y: y / height, w: w / width, h: h / height });
+      }
+    }
+  }
   const blocks = [];
   let block;
   for (let i = 0; i < rows.length; i++) {
@@ -43,7 +60,7 @@ export function labelScanParagraphs(canvas, quality) {
     block.push(row);
   }
   const smallPrint = rows.length >= 6 && glyph < 9;
-  if (!blocks.length || blocks.length > 90) return { url: canvas.toDataURL("image/jpeg", quality), regions: [], smallPrint };
+  if (!blocks.length || blocks.length > 90) return { url: canvas.toDataURL("image/jpeg", quality), regions: [], smallPrint, scanMargins };
   const gutter = Math.max(32, Math.round(width * 0.055));
   const annotated = document.createElement("canvas");
   annotated.width = width + gutter;
@@ -63,6 +80,6 @@ export function labelScanParagraphs(canvas, quality) {
       w: (row.right - row.left + 1) / width, h: (row.bottom - row.top + 1) / height,
     }));
   });
-  try { return { url: annotated.toDataURL("image/jpeg", quality), regions, smallPrint }; }
+  try { return { url: annotated.toDataURL("image/jpeg", quality), regions, smallPrint, scanMargins }; }
   finally { annotated.width = annotated.height = 0; }
 }

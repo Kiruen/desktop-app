@@ -164,6 +164,17 @@ async function requestSpeech(text: string, config: TTSConfig, signal: AbortSigna
 const cachedSpeech = new Map<string, Uint8Array>();
 let cachedBytes = 0;
 const cacheLimit = 32 * 1024 * 1024;
+
+/** Reject a bad encoding or a silent clip so that retry can request a fresh synthesis. */
+export function discardTTSAudio(bytes: Uint8Array): void {
+  for (const [key, value] of cachedSpeech) {
+    if (value === bytes) {
+      cachedSpeech.delete(key);
+      cachedBytes -= bytes.byteLength;
+      return;
+    }
+  }
+}
 interface SpeechRequest { promise: Promise<Uint8Array>; controller: AbortController; listeners: number }
 const pendingSpeech = new Map<string, SpeechRequest>();
 

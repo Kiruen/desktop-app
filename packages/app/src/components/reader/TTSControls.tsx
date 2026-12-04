@@ -1,3 +1,4 @@
+import { SpeechVoicePicker } from "./SpeechVoicePicker";
 import { Button } from "@/components/ui/button";
 import { PasswordInput } from "@/components/ui/password-input";
 import {
@@ -111,6 +112,7 @@ export function TTSControls({ onClose, className }: TTSControlsProps) {
               </div>
             </div>
 
+                <SpeechVoicePicker />
             {/* Voice selection */}
             {config.engine === "system" ? (
               <div className="flex items-center gap-3">
@@ -191,7 +193,7 @@ export function TTSControls({ onClose, className }: TTSControlsProps) {
         )}
 
         {/* Main controls bar */}
-        <div className="flex h-11 items-center justify-between px-3">
+        <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-1">
           {/* Left: icon + state label */}
           <div className="flex items-center gap-2">
             <Headphones className="h-3.5 w-3.5 text-primary" />

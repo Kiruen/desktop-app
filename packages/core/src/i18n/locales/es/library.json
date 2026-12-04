@@ -149,9 +149,10 @@
     "bookNotFound": "Libro no encontrado"
   },
   "home": {
-    "importPdf": "Importar PDF",
-    "dropPdf": "Suelta aquí los archivos PDF para importarlos.",
-    "importPdfFailed": "No se pudo importar el PDF.",
+    "importFolder": "Importar carpeta",
+    "importFolderHint": "Importar los libros del primer nivel de la carpeta elegida.",
+    "noImportableBooks": "No se encontraron libros compatibles.",
+    "importBooksFailed": "No se pudieron importar los libros.",
     "library": "Biblioteca",
     "addBook": "Agregar libro",
     "foundBooks": "Se encontraron {{count}} libro(s) para '{{query}}'",
@@ -159,7 +160,7 @@
     "tryDifferentSearch": "Prueba con otro término de búsqueda",
     "emptyLibrary": "Tu biblioteca está vacía, importa libros para comenzar a leer",
     "dropToUpload": "Suelta los libros aquí para subirlos",
-    "supportedFormat": "Formatos compatibles: .epub, .pdf, .mobi, .azw, .azw3, .fb2, .fbz, .cbz",
+    "supportedFormat": "Formatos compatibles: .epub, .pdf, .mobi, .azw, .azw3, .fb2, .fbz, .cbz, .cbr, .txt, .umd",
     "importBooks": "Importar libros",
     "new": "Nuevo",
     "complete": "Completo",

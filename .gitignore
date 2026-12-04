@@ -7,3 +7,4 @@ test-results/
 .env.*
 !.env.example
 /artifacts/
+__pycache__/

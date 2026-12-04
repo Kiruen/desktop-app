@@ -40,8 +40,11 @@ async function fetchViaLocalRustProxy(
   }
 
   const headers = Array.from(req.headers.entries());
-  const buffer = await req.arrayBuffer();
-  const body = buffer.byteLength > 0 ? Array.from(new Uint8Array(buffer)) : null;
+  // The base64 images already form part of the JSON text. Expanding UTF-8 into
+  // a JS number array made a second, much larger JSON message for Tauri.
+  const bodyText = typeof init?.body === "string" ? init.body : null;
+  const buffer = req.body && bodyText === null ? await req.arrayBuffer() : null;
+  const body = buffer?.byteLength ? Array.from(new Uint8Array(buffer)) : null;
 
   return new Promise<Response>((resolve, reject) => {
     let settled = false;
@@ -132,6 +135,7 @@ async function fetchViaLocalRustProxy(
       method: req.method,
       headers,
       body,
+      bodyText,
       onEvent,
     }).catch((err) => {
       if (!settled) {

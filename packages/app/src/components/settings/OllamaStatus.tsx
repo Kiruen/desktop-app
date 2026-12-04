@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
-import { NARRATION_CONTEXT, ollamaRequest, type RunningOllamaModel } from "@app/core/ai";
+import { ollamaRequest, type RunningOllamaModel } from "@app/core/ai";
 import type { AIEndpoint } from "@app/core/types";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 export function OllamaStatus({ endpoint, model }: { endpoint: AIEndpoint; model?: string }) {
@@ -11,6 +11,14 @@ export function OllamaStatus({ endpoint, model }: { endpoint: AIEndpoint; model?
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [probe, setProbe] = useState("");
+  const action = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setPending(false);
+    setActionError("");
+    setProbe("");
+    return () => { action.current?.abort(); action.current = null; };
+  }, [endpoint.id, endpoint.baseUrl, model]);
   const [refresh, setRefresh] = useState(0);
   const [updated, setUpdated] = useState("");
   useEffect(() => {
@@ -39,17 +47,36 @@ export function OllamaStatus({ endpoint, model }: { endpoint: AIEndpoint; model?
     return () => { session.abort(); clearTimeout(timer); };
   }, [endpoint, refresh]);
 
-  async function pin() {
-    if (!model || pending) return;
+  async function perform(kind: "probe" | "pin") {
+    if (!model || action.current) return;
+    const controller = new AbortController();
+    action.current = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(kind === "probe" ? 15000 : 120000)]);
     setPending(true);
     setActionError("");
+    setProbe("");
     try {
-      const res = await ollamaRequest(endpoint, "generate", { model, stream: false,
-        keep_alive: -1, options: { num_ctx: NARRATION_CONTEXT } }, AbortSignal.timeout(120000));
-      if (!(await res.json()).done) throw new Error("Incomplete preload");
-      setRefresh(value => value + 1);
-    } catch (err) { setActionError(String(err)); }
-    finally { setPending(false); }
+      const start = performance.now();
+      if (kind === "pin") {
+        const res = await ollamaRequest(endpoint, "generate", { model, stream: false,
+          keep_alive: -1 }, signal);
+        if (!(await res.json()).done) throw new Error("Incomplete preload");
+        if (!controller.signal.aborted) setRefresh(value => value + 1);
+      } else {
+        const res = await ollamaRequest(endpoint, "chat", { model, stream: false, think: false, keep_alive: -1,
+          messages: [{ role: "user", content: "Reply OK." }],
+          options: { num_predict: 4, temperature: 0 },
+        }, signal);
+        const reply = await res.json();
+        if (!reply.done || !reply.message?.content?.trim()) throw new Error("Empty inference response");
+        if (!controller.signal.aborted) setProbe((zh ? "推理通过" : "Inference verified") + " · " +
+          Math.round(performance.now() - start) + " ms · " + new Date().toLocaleTimeString());
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) setActionError(String(err));
+    } finally {
+      if (action.current === controller) { action.current = null; setPending(false); }
+    }
   }
   return <section aria-label="Ollama" className="space-y-2 rounded-md border p-3 text-xs">
     <div className="flex items-center justify-between">
@@ -61,13 +88,17 @@ export function OllamaStatus({ endpoint, model }: { endpoint: AIEndpoint; model?
     {models?.map(entry => <div key={entry.name}>
       <strong>{entry.name}</strong>
       <div>VRAM {(entry.size_vram / 2 ** 30).toFixed(2)} GiB · {zh ? "上下文" : "Context"} {entry.context_length ?? "—"} · {
-        new Date(entry.expires_at).getFullYear() >= 2100 ? (zh ? "常驻" : "Resident") :
+        new Date(entry.expires_at).getFullYear() >= 2100 ? (zh ? "服务报告常驻" : "Reported resident") :
         new Date(entry.expires_at).toLocaleString()
       }</div>
     </div>)}
-    {model && <Button type="button" size="sm" variant="outline" disabled={pending} onClick={pin}>
-      {pending ? (zh ? "加载中…" : "Loading…") : (zh ? "加载并常驻 " : "Keep loaded ")}{model}
+    {model && <Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => void perform("pin")}>
+      {pending ? (zh ? "处理中…" : "Working…") : (zh ? "加载并常驻 " : "Keep loaded ")}{model}
     </Button>}
+    {model && models?.some(entry => entry.name === model) && <Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => void perform("probe")}>
+      {zh ? "验证实时推理" : "Verify inference"}
+    </Button>}
+    {probe && <p role="status">{probe}</p>}
     {actionError && <p role="alert">{actionError}</p>}
   </section>;
 }

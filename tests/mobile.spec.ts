@@ -1,6 +1,6 @@
 import { devices, expect, test } from "@playwright/test";
 import { installDesktopFixture } from "./desktop-fixture";
-import { pdfTitle, secondPage } from "./pdf-fixture";
+import { makePdf, pdfTitle, secondPage } from "./pdf-fixture";
 
 test.use({
   ...devices["Pixel 7"],
@@ -24,7 +24,9 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 800, height: 360 }
       await expect(settings.getByRole("button", { name: "OCR", exact: true })).toHaveAttribute("aria-pressed", "true");
       await settings.getByRole("button", { name: "Close", exact: true }).tap();
       await expect(navigation).toBeVisible();
-      await page.getByRole("button", { name: "Import PDF", exact: true }).tap();
+      const chooser = page.waitForEvent("filechooser");
+      await page.getByRole("button", { name: "Import Books", exact: true }).tap();
+      await (await chooser).setFiles({ name: "sample.PDF", mimeType: "application/pdf", buffer: makePdf() });
       await page.getByText(pdfTitle, { exact: true }).filter({ visible: true }).first().tap();
       await page.getByRole("button", { name: "Next PDF page" }).tap();
       await expect.poll(async () => {
@@ -36,7 +38,7 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 800, height: 360 }
       }).toBe(true);
       await expect(page.getByRole("button", { name: "Previous PDF page" })).toBeInViewport();
       await page.locator("[data-tab-bar]").getByRole("button", { name: "Library" }).tap();
-      await expect(page.getByRole("button", { name: "Import PDF", exact: true })).toBeInViewport();
+      await expect(page.getByRole("button", { name: "Import Books", exact: true })).toBeInViewport();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
     } finally {
       native.dispose();

@@ -394,7 +394,10 @@ export const DASHSCOPE_VOICES = [
  * ITTSPlayer — unified interface for all TTS engines.
  * Eliminates engine-specific if/else branching in store code.
  */
+export type TTSPlaybackPhase = "idle" | "synthesizing" | "decoding" | "starting" | "playing" | "paused" | "ended" | "error";
+
 export interface ITTSPlayer {
+  onPreparation?: (phase: "synthesizing" | "decoding" | "starting", index?: number) => void;
   speak(text: string | string[], config: TTSConfig): void | Promise<void>;
   append?(text: string | string[]): void | Promise<void>;
   pause(): void;
@@ -406,7 +409,7 @@ export interface ITTSPlayer {
   onStateChange?: (state: "playing" | "paused" | "stopped") => void;
   onChunkChange?: (index: number, total: number) => void;
   /** Called when playback cannot continue. Must not be followed by onEnd. */
-  onError?: (error: Error) => void;
+  onError?: (error: Error, index?: number) => void;
   /** Called when all chunks finish playing naturally (not by stop()) */
   onEnd?: () => void;
 }

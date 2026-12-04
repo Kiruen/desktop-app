@@ -101,17 +101,51 @@ pub async fn reading_artifact(
 }
 
 #[tauri::command]
-pub async fn reading_codex(app: AppHandle, book: String, prompt: String) -> Result<String, String> {
+pub async fn reading_codex(
+    app: AppHandle,
+    book: String,
+    prompt: String,
+    images: Option<Vec<String>>,
+) -> Result<String, String> {
     if prompt.len() > 24000 {
         return Err("Page exceeds Codex input limit".into());
     }
     let dir = project(&crate::storage::resolve_data_root(&app)?, &book)?;
-    tauri::async_runtime::spawn_blocking(move || run_codex(&dir, &prompt))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        run_codex(&dir, &prompt, images.unwrap_or_default())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-fn run_codex(dir: &Path, prompt: &str) -> Result<String, String> {
+struct PageImages(Vec<PathBuf>);
+impl Drop for PageImages {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn run_codex(dir: &Path, prompt: &str, images: Vec<String>) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if images.len() > 24 || images.iter().map(String::len).sum::<usize>() > 32 * 1024 * 1024 {
+        return Err("Page images exceed the request limit".into());
+    }
+    let mut files = PageImages(Vec::new());
+    for image in images {
+        let (prefix, data) = image.split_once(',').ok_or("Invalid page image")?;
+        let extension = match prefix {
+            "data:image/jpeg;base64" => "jpg",
+            "data:image/png;base64" => "png",
+            "data:image/webp;base64" => "webp",
+            _ => return Err("Invalid page image format".into()),
+        };
+        let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
+        let path = dir.join(format!("{}.{}", uuid::Uuid::new_v4(), extension));
+        files.0.push(path.clone());
+        fs::write(path, bytes).map_err(|e| e.to_string())?;
+    }
     let result = dir.join(format!("{}.reply", uuid::Uuid::new_v4()));
     let mut cmd = Command::new("codex");
     #[cfg(windows)]
@@ -119,8 +153,7 @@ fn run_codex(dir: &Path, prompt: &str) -> Result<String, String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let mut child = cmd
-        .current_dir(dir)
+    cmd.current_dir(dir)
         .args([
             "exec",
             "--ephemeral",
@@ -135,7 +168,11 @@ fn run_codex(dir: &Path, prompt: &str) -> Result<String, String> {
             "model_reasoning_effort=\"max\"",
             "-o",
         ])
-        .arg(&result)
+        .arg(&result);
+    for path in &files.0 {
+        cmd.arg("--image").arg(path);
+    }
+    let mut child = cmd
         .arg("-")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

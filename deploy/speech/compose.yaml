@@ -8,6 +8,7 @@ services:
       LD_LIBRARY_PATH: /cuda11:/cudnn:/usr/local/nvidia/lib64
     volumes:
       - ./service.py:/service/service.py:ro
+      - ./pronunciation.py:/service/pronunciation.py:ro
       - ./voices.json:/service/voices.json:ro
       - ./kokoro-multi-lang-v1_1:/model:ro
       - /usr/local/cuda-11.8/lib64:/cuda11:ro

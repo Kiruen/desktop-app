@@ -35,7 +35,7 @@ async function renderedPdfPage(page: Page, text: string) {
 
 async function uploadAndOpen(page: Page) {
   await page.goto("/");
-  await page.getByRole("button", { name: "Import PDF", exact: true }).click();
+  await page.getByRole("button", { name: "Import Books", exact: true }).click();
   await page.getByText(pdfTitle, { exact: true }).filter({ visible: true }).first().click();
   await renderedPdfPage(page, firstPage);
 }
@@ -155,7 +155,7 @@ for (const inputMode of ["text", "smart", "image"] as const) {
       }
       // Wait for the finished page to be saved, then verify a replay starts without inference.
       await expect.poll(() => desktop.savedNarrations(), { timeout: 45000 }).toBeGreaterThan(0);
-      expect(JSON.stringify(desktop.cachedNarrations())).toMatch(/silver|clockmaker|key|钟表|钥匙/i);
+      expect(JSON.stringify(await desktop.cachedNarrations())).toMatch(/silver|clockmaker|key|钟表|钥匙/i);
       const requests = desktop.storyRequests.length;
       const before = (await spoken(page)).length;
       await page.getByRole("button", { name: "Replay Page", exact: true }).click();
@@ -168,7 +168,7 @@ for (const inputMode of ["text", "smart", "image"] as const) {
         const next = (desktop.storyRequests.at(-1) as typeof payload).messages.at(-1)!.content;
         expect(next).toContain(secondPage);
         expect(next).toContain("前情");
-        expect(JSON.stringify(desktop.cachedNarrations())).toMatch(/lighthouse|灯塔/i);
+        expect(JSON.stringify(await desktop.cachedNarrations())).toMatch(/lighthouse|灯塔/i);
         await page.getByRole("button", { name: "Clear Page Cache & Regenerate", exact: true }).click();
         await expect.poll(() => desktop.storyRequests.length).toBe(requests + 2);
       }
@@ -211,7 +211,9 @@ test("displays the loaded model from the live Ollama management endpoint", async
     await expect(panel).toContainText("VRAM");
     await expect(panel).toContainText(process.env.OLLAMA_TEST_MODEL || "qwen3.5:9b");
     await panel.getByRole("button", { name: /Keep loaded/ }).click();
-    await expect(panel).toContainText("Resident", { timeout: 30000 });
+    await expect(panel).toContainText("Reported resident", { timeout: 30000 });
+    await panel.getByRole("button", { name: "Verify inference" }).click();
+    await expect(panel.getByRole("status")).toContainText("Inference verified");
     expect(desktop.unknownCommands).toEqual([]);
   } finally { desktop.dispose(); }
 });
@@ -430,13 +432,13 @@ for (const sample of ["text", "scan"] as const) {
       inputMode: "smart", personaPrompt: sample === "scan" ? process.env.STORY_SCAN_INSTRUCTION : undefined });
     try {
       await page.goto("/");
-      await page.getByRole("button", {name: "Import PDF", exact: true}).click();
+      await page.getByRole("button", {name: "Import Books", exact: true}).click();
       await expect.poll(() => desktop.books().length).toBe(1);
       const name = String(desktop.books()[0].title);
       await page.getByText(name, {exact:true}).filter({visible:true}).first().click();
       await title(page, "Storyteller Mode").click();
       await expect.poll(() => desktop.savedNarrations(), {timeout: 75000}).toBe(1);
-      const result = desktop.cachedNarrations()[0] as { script: string; sourceCues: Array<any>; promptPreview: { imageCount: number } };
+      const result = (await desktop.cachedNarrations())[0] as { script: string; sourceCues: Array<any>; promptPreview: { imageCount: number } };
       if (sample === "scan") expect(result.promptPreview.imageCount).toBeGreaterThanOrEqual(1);
       const cues = result.sourceCues.filter(Boolean);
       expect(cues.length).toBeGreaterThan(0);
@@ -470,7 +472,7 @@ for (const mode of ["text", "smart", "image"] as const) {
     test.setTimeout(100_000);
     try {
       await page.goto("/");
-      await page.getByRole("button", { name: "Import PDF", exact: true }).click();
+      await page.getByRole("button", { name: "Import Books", exact: true }).click();
       await expect.poll(() => desktop.books().length).toBe(1);
       await page.getByText(String(desktop.books()[0].title), {exact: true}).filter({visible: true}).first().click();
       const start = Date.now();
@@ -478,7 +480,7 @@ for (const mode of ["text", "smart", "image"] as const) {
       await expect.poll(() => spoken(page), { timeout: 65000, intervals: [50] }).not.toEqual([]);
       const firstSpeechMs = Date.now() - start;
       await expect.poll(() => desktop.savedNarrations(), { timeout: 65000 }).toBe(1);
-      const record = desktop.cachedNarrations()[0] as {script: string; promptPreview: { userPrompt: string; imageCount: number }};
+      const record = (await desktop.cachedNarrations())[0] as {script: string; promptPreview: { userPrompt: string; imageCount: number }};
       const prompt = record.promptPreview.userPrompt;
       expect(prompt).toContain("Copper Ridge");
       expect(prompt).toContain("BLUE HARBOR");
@@ -585,7 +587,7 @@ test("applies live OCR boxes to a scanned page and persists the layer across reo
  const fixture=await installDesktopFixture(page,{pdfPath:process.env.STORY_SCAN_PDF});
  try{
  await page.addInitScript(()=>localStorage.setItem("background-ocr-options",JSON.stringify({state:{enabled:true,engine:"service",url:"http://127.0.0.1:5088/ocr",grid:2,absorb:true,delay:250},version:0})));
- await page.goto("/");await page.getByRole("button",{name:"Import PDF",exact:true}).click();
+ await page.goto("/");await page.getByRole("button",{name:"Import Books",exact:true}).click();
  await expect.poll(()=>fixture.books().length).toBe(1);const name=String(fixture.books()[0].title);
  await page.getByText(name,{exact:true}).filter({visible:true}).first().click();
  const count=async()=>{for(const f of page.frames()){const n=await f.locator("text[data-ocr-line]").count();if(n>0)return n;}return 0;};
@@ -628,7 +630,7 @@ test("selected PDF passages keep per-line markup, customized shortcuts and expor
   const desktop=await installDesktopFixture(page,{pdfPath:"tests/fixtures/mixed-page.pdf"});
   try {
     await page.goto("/");
-    await page.getByRole("button",{name:"Import PDF",exact:true}).click();
+    await page.getByRole("button",{name:"Import Books",exact:true}).click();
     await expect.poll(()=>desktop.books().length).toBe(1);
     const book=String(desktop.books()[0].title);
     await page.getByText(book,{exact:true}).filter({visible:true}).first().click();
@@ -654,16 +656,16 @@ test("selected PDF passages keep per-line markup, customized shortcuts and expor
         const sel=document.getSelection()!; sel.removeAllRanges();sel.addRange(range);
         spans[3].dispatchEvent(new PointerEvent("pointerup",{bubbles:true,button:0,isPrimary:true}));
       });
-      await expect(title(page,"Highlight")).toBeEnabled();
+      await expect(page.locator("[data-selection-popover]").getByRole("button", { name: "Highlight", exact: true })).toBeEnabled();
       return frame;
     }
     let frame=await selectLines();
-    await title(page,"Highlight").click();
+    await page.locator("[data-selection-popover]").getByRole("button", { name: "Highlight", exact: true }).click();
     const lines=frame.locator('[data-text-annotation=highlight] rect');
     await expect.poll(()=>lines.count()).toBeGreaterThanOrEqual(3);
     await selectLines(); await frame.locator("body").press("Control+Alt+u");
     await expect.poll(() => frame.locator('[data-text-annotation=underline] line').count()).toBeGreaterThanOrEqual(3);
-    await selectLines(); await title(page,"Note").click();
+    await selectLines(); await page.locator("[data-selection-popover]").getByRole("button", { name: "Note", exact: true }).click();
     const note=dock.getByRole("textbox",{name:"Annotation text"});await note.fill("Read this again");await note.press("Tab");
     await dock.getByText("Edit and export a PDF copy").click();await btn("Save PDF copy").click();
     await expect.poll(()=>desktop.exportedPdf()?.subarray(0,5).toString()).toBe("%PDF-");
@@ -768,3 +770,123 @@ test("plays actual GPU audio through the reader and storyteller", async ({page})
     await expect.poll(()=>fixture.savedNarrations()).toBe(1);
   } finally {fixture.dispose();}
 });
+
+test("cached speech recovers at the same page after a suspended GPU output and turns exactly once", async ({page}) => {
+  test.skip(!process.env.READER_TEST_GPU, "Requires the LAN speech service");
+  test.setTimeout(75_000);
+  const desktop = await installDesktopFixture(page, {storyteller: true, gpuSpeech: true});
+  try {
+    await uploadAndOpen(page);
+    const panel = page.locator("[data-story-panel]");
+    const status = panel.locator("[data-story-status]");
+    await title(page, "Storyteller Mode").click();
+    await expect(status).toHaveAttribute("data-audio-phase", "playing");
+    await panel.getByRole("button", {name: "Next Page", exact: true}).click();
+    await expect.poll(desktop.savedNarrations).toBe(2);
+    await page.evaluate(() => {
+      const NativeContext = window.AudioContext;
+      class SuspendedOutput extends NativeContext {
+        constructor(options?: AudioContextOptions) {
+          super(options);
+          void super.suspend();
+        }
+        override resume() { return new Promise<void>(() => {}); }
+      }
+      window.AudioContext = SuspendedOutput;
+      Object.assign(window, {restoreAudioDevice: () => { window.AudioContext = NativeContext; }});
+    });
+    await panel.getByRole("button", {name: "Previous Page", exact: true}).click();
+    await expect(panel.getByText("Cached", {exact: true})).toBeVisible();
+    await expect(status).toHaveAttribute("data-story-status", "paused", {timeout: 16000});
+    await expect(status).toHaveAttribute("data-audio-phase", "error");
+    await expect(panel).toContainText("1 / 3");
+    const generated = desktop.storyRequests.length;
+    await page.evaluate(() => (window as Window & {restoreAudioDevice(): void}).restoreAudioDevice());
+    await panel.getByRole("button", {name: "Play", exact: true}).click();
+    await expect(status).toHaveAttribute("data-audio-phase", "playing");
+    await expect(panel).toContainText("2 / 3", {timeout: 12000});
+    expect(desktop.storyRequests.length).toBe(generated);
+    await title(page, "Inspect Prompt").click();
+    await page.getByText("Recent playback for this book").click();
+    const evidence = page.getByRole("dialog");
+    await expect(evidence).toContainText("Cached script");
+    await expect(evidence).toContainText("Audio completed");
+    await expect(evidence).toContainText(/stalled|closed/i);
+  } finally { desktop.dispose(); }
+});
+
+test("Chinese storyteller badge stays on one line at tablet and phone widths", async ({ page }) => {
+  const fixture = await installDesktopFixture(page, { storyteller: true });
+  try {
+    await page.addInitScript(() => localStorage.setItem("app-lang", "zh"));
+    await page.goto("/");
+    await page.getByRole("button", { name: "导入书籍", exact: true }).click();
+    await page.getByText(pdfTitle, { exact: true }).filter({ visible: true }).first().click();
+    await renderedPdfPage(page, firstPage);
+    await title(page, "说书").click();
+
+    const badge = page.locator("[data-story-panel]").getByText("说书", { exact: true });
+    for (const width of [768, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect(badge).toBeInViewport({ ratio: 1 });
+      const lines = await badge.evaluate(element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return range.getClientRects().length;
+      });
+      expect(lines).toBe(1);
+    }
+  } finally {
+    fixture.dispose();
+  }
+});
+
+test("subtitle layout rescales without changing type or PDF zoom and cache actions work on collapsed entries", async ({ page }) => {
+  const desktop = await installDesktopFixture(page, { storyteller:true });
+  try {
+    await page.setViewportSize({width:1480,height:920});
+    await uploadAndOpen(page);
+    await title(page,"Storyteller Mode").click();
+    await expect.poll(desktop.savedNarrations).toBe(1);
+    const card = page.locator("[data-subtitle-card]");
+    const width = (await card.boundingBox())!.width;
+    const font = () => card.locator("[data-subtitle-text]").first().evaluate(e=>getComputedStyle(e).fontSize);
+    const initialFont = await font();
+    const pageWidth = () => page.frames().find(f=>f.url().startsWith("blob:"))!.locator("canvas").first().evaluate(e=>e.getBoundingClientRect().width);
+    const initialPageWidth = await pageWidth();
+    await card.hover(); await page.keyboard.down("Control"); await page.mouse.wheel(0,-100); await page.keyboard.up("Control");
+    await expect.poll(async() => (await card.boundingBox())!.width).toBeGreaterThan(width);
+    expect(await font()).toBe(initialFont); expect(await pageWidth()).toBe(initialPageWidth);
+    await title(page,"Storyteller Settings").click();
+    for (const name of ["First person","Second person"]) {
+      const button = page.getByRole("button",{name,exact:true});
+      await button.click(); await expect(button).toHaveAttribute("aria-pressed","true");
+    }
+    await page.keyboard.press("Escape");
+    await page.locator("[data-story-panel]").getByRole("button", {name: "Replay Page", exact: true}).click();
+    await expect.poll(desktop.savedNarrations).toBe(2);
+    await card.getByRole("button",{name:/缓存|Cache/i}).first().click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("button",{name:/删除此版本/})).toHaveCount(2);
+    await dialog.getByRole("button",{name:/删除此版本/}).first().click();
+    await expect(dialog.getByRole("button",{name:/删除此版本/})).toHaveCount(1);
+    await dialog.getByRole("button",{name:"清除本书全部缓存"}).click();
+    await expect.poll(desktop.savedNarrations).toBe(0);
+  } finally {desktop.dispose();}
+});
+
+for (const inputMode of ["text","smart","image"] as const) {
+  test("reading Agent shares storyteller source "+inputMode, async ({ page }) => {
+    const desktop = await installDesktopFixture(page,{storyteller:true,inputMode});
+    try {
+      await page.addInitScript(()=>localStorage.setItem("reading-agent-preferences",JSON.stringify({state:{automatic:true,provider:"codex",dwellMs:100,maxActions:1},version:0})));
+      await uploadAndOpen(page);
+      await page.getByRole("button",{name:/^Agent/}).click();
+      const run = page.locator('[data-agent-status=completed]').first();
+      await run.locator("summary").first().click();
+      await expect(run).toContainText({text:"纯文字",smart:"智能识图",image:"PDF 截图"}[inputMode]);
+      await expect(run).toContainText("silver key");
+      if(inputMode==="image") await expect(run).toContainText(/[1-9]\d* 张图片/);
+    } finally {desktop.dispose();}
+  });
+}

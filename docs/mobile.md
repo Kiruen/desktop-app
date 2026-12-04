@@ -16,9 +16,25 @@
 |Chromium 触屏模拟，800 × 360|重复同一流程，检查页码控制和导入入口可见、页面无横向溢出|通过|
 |134 真机 Redmi K60（23013RK75C）|无线 ADB 配对、已授权连接，查询 Android 15 和系统 WebView 151.0.7922.199|通过|
 |134 真机运行应用|构建独立的 WebView 调试夹具，尝试用 ADB 安装|系统返回 `INSTALL_FAILED_USER_RESTRICTED`。手机上的应用交互待验证|
-|Tauri Android 原生工具链|验证官方 NDK r27c 压缩包校验和，配置 SDK 36、Build Tools 36.0.0，安装 Rust 的 aarch64-linux-android 目标，在源码副本运行 `tauri android init --ci --skip-targets-install`|已生成 Android Studio 工程。arm64 调试包正在验证|
+|Tauri Android 原生工具链|验证官方 NDK r27c 压缩包校验和，配置 SDK 36、Build Tools 36.0.0，安装 Rust 的 aarch64-linux-android 目标，在源码副本运行 `tauri android init --ci --skip-targets-install`|已生成 Android Studio 工程并构建原生 ARM64 调试 APK，77,865,571 字节，APK v2 签名验证通过。重试安装时 134 的已配对调试端口返回 10061，尚未在手机启动|
+
+生成的原生包 SHA-256 为 `cda4e6aa40bff485896096f2074fc35133bd2738e03416d813131831b0926d09`。
 
 触屏模拟复用桌面测试的 SQLite、文件选择及本地文件桥接夹具，PDF 由实际渲染器打开。以上两项触屏用例合计 21.7 秒。手机配对码、调试私钥和用户测试用书不写入项目。
+
+## Redmi K60 真机复测
+
+2026-12-04，设备 23013RK75C，Android 15、WebView 151.0.7922.199。通过已授权的无线 ADB 安装和操作。
+
+|版本与环节|实际操作与结果|
+|---|---|
+|0.6.0 安装、启动与旧导入|HyperOS 安装提示获准后成功安装并进入书库。选择自制 PDF 后书架仍为空。原生文件选择器返回无 .pdf 后缀的 content URI，旧版后缀校验跳过了该文档。|
+|0.7.0 安装与启动|使用同一证书覆盖安装，应用设置保留。包管理器显示 versionName 0.7.0、versionCode 7000，冷启动 Activity 耗时 472 ms。|
+|0.7.0 导入与翻页|系统文件选择器导入三页自制 PDF，打开第 1 页后用屏幕翻页按钮切到 Lighthouse 第 2 页。多选导入两本真实 PDF，均可打开。李飞飞自传共 367 页，Java 虚拟机书共 401 页，后者在书架显示为 a。|
+|0.7.0 普通朗读|手机通过 137 GPU 配音目录发现 103 个音色。自制 PDF 第 2 页朗读推进到第 3 页，Android 记录应用的 48 kHz AAudio 两次起播。扬声器媒体音量为 0，实际扬声器出声待确认。|
+|0.7.0 说书|说书面板、首次引导及生成状态可打开。手机能从 168 拉取模型列表，qwen3.5:9b 生成超过 45 秒后中止。137 备用 LLM 端口拒绝连接，应用的备用预设也提示缺少接口密钥。说书发声待验。|
+
+Android ARM64 调试 APK 为 Reader-0.7.0-arm64-debug.apk，77,524,295 字节，APK Signature Scheme v2 签名验证通过。SHA-256 为 7a2d39f322a4879cc764405ef81a31d97b8765162488b31783be8e1117d17679。
 
 ## Android 原生版待验项
 

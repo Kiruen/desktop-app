@@ -1,3 +1,4 @@
+import { SpeechVoicePicker } from "./SpeechVoicePicker";
 import {
   buildNarrationPreview,
   DASHSCOPE_VOICES,
@@ -446,6 +447,7 @@ export function TTSPage({
                     })}
 
                     {/* Voice section */}
+                <SpeechVoicePicker />
                     {config.engine !== "system" && (
                       <div className="sticky top-8 z-10 border-y border-border/30 bg-background/95 px-3 py-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
                         {t("tts.selectVoice")}

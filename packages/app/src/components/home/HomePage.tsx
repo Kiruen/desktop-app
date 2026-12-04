@@ -1,7 +1,7 @@
 /**
  * HomePage — library page
  */
-import { ImportPdfButton, importPdfFiles } from "@/components/home/DesktopImportActions";
+import { BookImportActions, importBookFiles } from "@/components/home/DesktopImportActions";
 import { GroupPickerPopover } from "@/components/home/GroupPickerPopover";
 import { triggerVectorizeBook } from "@/lib/rag/vectorize-trigger";
 import { useLibraryStore } from "@/stores/library-store";
@@ -83,7 +83,7 @@ export function HomePage() {
             setIsDragOver(true);
           } else {
             setIsDragOver(false);
-            if (payload.type === "drop") void importPdfFiles(payload.paths, t);
+            if (payload.type === "drop") void importBookFiles(payload.paths, t);
           }
         }),
       )
@@ -106,7 +106,7 @@ export function HomePage() {
     setIsDragOver(false);
     const paths = Array.from(event.dataTransfer.files, (file: File & { path?: string }) => file.path)
       .filter((filePath): filePath is string => Boolean(filePath));
-    void importPdfFiles(paths, t);
+    if (paths.length) void importBookFiles(paths, t);
   };
 
   const filtered = useMemo(() => {
@@ -331,7 +331,7 @@ export function HomePage() {
         <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-primary/5 backdrop-blur-sm">
           <div className="flex flex-col items-center gap-2">
             <Plus className="size-10 text-primary" />
-            <p className="text-sm font-medium text-primary">{t("home.dropPdf")}</p>
+            <p className="text-sm font-medium text-primary">{t("home.dropToUpload")}</p>
           </div>
         </div>
       )}
@@ -584,7 +584,7 @@ export function HomePage() {
                   </button>
                 </>
               )}
-              <ImportPdfButton className="flex items-center gap-1.5 rounded-lg border border-primary/20 bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90" />
+              <BookImportActions className="flex items-center gap-1.5 rounded-lg border border-primary/20 bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90" />
             </div>
           </>
         )}

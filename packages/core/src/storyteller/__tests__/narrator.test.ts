@@ -9,6 +9,7 @@ import {
   generateStorytellerNarrationStream,
   parseStorytellerResponse,
   sanitizeSpokenScript,
+  stripNarrationMargins,
   splitStorytellerSpeech,
 } from "../narrator";
 import { buildStorytellerPrompts } from "../prompt";
@@ -58,7 +59,10 @@ describe("storyteller prompt, cache & narrator", () => {
       },
     });
 
-    expect(systemPrompt.length).toBeLessThan(260);
+    expect(systemPrompt.length).toBeLessThan(320);
+    expect(systemPrompt).toContain("章名和小标题都要读，按原顺序");
+    expect(systemPrompt).toContain("页眉页脚的书名、章名和页码一律跳过");
+    expect(systemPrompt).toContain("禁止逐字照抄");
     expect(systemPrompt).toContain("睡前伴读者");
     expect(systemPrompt).toContain("---SUMMARY---");
     expect(userPrompt).toContain("小王子离开了自己的星球");
@@ -81,6 +85,7 @@ describe("storyteller prompt, cache & narrator", () => {
     });
 
     expect(systemPrompt).toContain("不提后续内容");
+    expect(systemPrompt).toContain("续页直接讲正文");
     expect(userPrompt).toContain("图片画面");
     expect(userPrompt).not.toContain("后文大剧透");
   });
@@ -291,4 +296,32 @@ describe("storyteller prompt, cache & narrator", () => {
     expect(result.speechSegments.length).toBeGreaterThanOrEqual(1);
     expect(result.promptPreview?.firstSentenceMs ?? 0).toBeGreaterThan(0);
   }, 300000);
+});
+
+
+describe("spoken page furniture", () => {
+  it("salvages body after misplaced metadata and rejects metadata alone", () => {
+    expect(parseStorytellerResponse("---SUMMARY---\n摘要文字。\n---HOOK---\n无\n---正文---\n开始讲真正的内容。").script)
+      .toBe("开始讲真正的内容。");
+    expect(() => parseStorytellerResponse("---SUMMARY---\n不能把这句念出来。\n---HOOK---\n无"))
+      .toThrow(/without a body/);
+  });
+  it.each([
+    ["第一推动丛书·综合系列 复杂 第80章 正文：现在回过头来看，获取信息需要额外做功。", "现在回过头来看，获取信息需要额外做功。"],
+    ["[1] 第一推动丛书｜综合系列《复杂》第八十章 正 文: 测量需要能量。", "测量需要能量。"],
+    ["《复杂》·信息（80 / 432）正文：测量需要能量。", "测量需要能量。"],
+    ["第 80 页 本页原文：测量需要能量。", "测量需要能量。"],
+    ["正文：西拉德提出了一个解释。", "西拉德提出了一个解释。"],
+    ["第八十章 测量与信息\n西拉德提出了一个解释。", "第八十章 测量与信息\n西拉德提出了一个解释。"],
+    ["第八十章讨论了测量与信息。", "第八十章讨论了测量与信息。"],
+    ["图3.3 西拉德。脚注说明了原论文的发表时间。", "图3.3 西拉德。脚注说明了原论文的发表时间。"],
+  ])("cleans %s", (input, expected) => expect(sanitizeSpokenScript(input)).toBe(expected));
+
+  it.each([
+    ["复杂｜第3章｜信息 1929年，西拉德解释了测量为何需要能量。", ["复杂 第 3 章 信息"], "", "1929年，西拉德解释了测量为何需要能量。"],
+    ["Harbor Signals. The keeper replaced a cracked lens.", ["Harbor Signals"], "The keeper replaced a cracked lens.", "The keeper replaced a cracked lens."],
+    ["Harbor Signals. The keeper replaced a cracked lens.", ["Harbor Signals"], "Harbor Signals。 The keeper replaced a cracked lens.", "Harbor Signals. The keeper replaced a cracked lens."],
+    ["第一推动\n现在来看，获取信息需要额外做功。", ["第一推动"], "", "现在来看，获取信息需要额外做功。"],
+  ])("uses layout evidence for %s", (script, margins, body, expected) =>
+    expect(stripNarrationMargins(script, margins, body)).toBe(expected));
 });

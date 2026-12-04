@@ -6,7 +6,7 @@ test("PDF zoom reuses selectable text, snaps across fit and restores the correct
   const desktop = await installDesktopFixture(page);
   try {
     await page.goto("/");
-    await page.getByRole("button", { name: "Import PDF", exact: true }).click();
+    await page.getByRole("button", { name: "Import Books", exact: true }).click();
     await page.getByText(pdfTitle, { exact: true }).filter({ visible: true }).first().click();
     await expect.poll(() => page.frames().some(f => f.url().startsWith("blob:"))).toBeTruthy();
     const frame = page.frames().find(f => f.url().startsWith("blob:"))!;
@@ -61,7 +61,7 @@ test("keeps a double-page spread fitted after opening the outline and changing o
   const fixture = await installDesktopFixture(page,{double:true});
   try {
     await page.goto("/");
-    await page.getByRole("button",{name:"Import PDF",exact:true}).click();
+    await page.getByRole("button",{name:"Import Books",exact:true}).click();
     await page.getByText(pdfTitle,{exact:true}).filter({visible:true}).first().click();
     const input=page.getByRole("textbox",{name:"Current PDF page"});
     await input.fill("2");
@@ -101,7 +101,7 @@ test("keeps the current sentence and source page during a burst of PDF zoom inpu
   const fixture=await installDesktopFixture(page,{storyteller:true});
   try {
     await page.goto("/");
-    await page.getByRole("button",{name:"Import PDF",exact:true}).click();
+    await page.getByRole("button",{name:"Import Books",exact:true}).click();
     await page.getByText(pdfTitle,{exact:true}).filter({visible:true}).first().click();
     await page.getByTitle("Storyteller Mode",{exact:true}).filter({visible:true}).click();
     const utterances=()=>page.evaluate(()=>(window as Window & {__fixtureSpeech:{utterances:string[]}}).__fixtureSpeech.utterances);

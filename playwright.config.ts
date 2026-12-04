@@ -1,6 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const baseURL = "http://127.0.0.1:4173";
+const archiveURL = "http://127.0.0.1:4189";
+const archiveStorageTests = /@archive-storage/;
 
 export default defineConfig({
   testDir: "./tests",
@@ -18,10 +20,22 @@ export default defineConfig({
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
-  webServer: {
-    command: "pnpm --filter app exec vite preview --host 127.0.0.1 --port 4173 --strictPort",
-    url: baseURL,
-    timeout: 30_000,
-    reuseExistingServer: false,
-  },
+  projects: [
+    { name: "desktop", grepInvert: archiveStorageTests },
+    { name: "archive-storage", grep: archiveStorageTests, use: { baseURL: archiveURL } },
+  ],
+  webServer: [
+    {
+      command: "pnpm --filter app exec vite preview --host 127.0.0.1 --port 4173 --strictPort",
+      url: baseURL,
+      timeout: 30_000,
+      reuseExistingServer: false,
+    },
+    {
+      command: "pnpm --filter app exec vite --host 127.0.0.1 --port 4189 --strictPort",
+      url: archiveURL,
+      timeout: 30_000,
+      reuseExistingServer: false,
+    },
+  ],
 });

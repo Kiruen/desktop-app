@@ -1,3 +1,4 @@
+import { ebookExtension, ebookFormat, importFileName } from "@/lib/reader/ebook-formats";
 import { configurePdfAssets } from "foliate-js/pdf-assets.js";
 import * as db from "@/lib/db/database";
 import { triggerVectorizeBook } from "@/lib/rag/vectorize-trigger";
@@ -389,22 +390,9 @@ async function restoreDeletedDesktopBook(bookId: string, filePath: string): Prom
   const originalBook = await db.getBook(bookId, { includeDeleted: true });
   if (!originalBook) return null;
 
-  const fileName = decodeURIComponent(filePath.replace(/\\/g, "/").split("/").pop() || "book");
-  const ext = filePath.split(".").pop()?.toLowerCase() || "epub";
-  const formatMap: Record<string, Book["format"]> = {
-    epub: "epub",
-    pdf: "pdf",
-    mobi: "mobi",
-    azw: "azw",
-    azw3: "azw3",
-    cbz: "cbz",
-    cbr: "cbz",
-    fb2: "fb2",
-    fbz: "fbz",
-    txt: "txt",
-    umd: "umd",
-  };
-  const format: Book["format"] = formatMap[ext] || "epub";
+  const fileName = importFileName(filePath);
+  const ext = ebookExtension(filePath);
+  const format = ebookFormat(ext);
   let title = originalBook.meta.title || fileName.replace(/\.\w+$/i, "") || "Untitled";
   let author = originalBook.meta.author || "";
   let coverUrl = originalBook.meta.coverUrl;
@@ -569,22 +557,9 @@ async function inspectDeletedDesktopBookCandidate(
   const originalBook = await db.getBook(bookId, { includeDeleted: true });
   if (!originalBook) return null;
 
-  const fileName = decodeURIComponent(filePath.replace(/\\/g, "/").split("/").pop() || "book");
-  const ext = filePath.split(".").pop()?.toLowerCase() || "epub";
-  const formatMap: Record<string, Book["format"]> = {
-    epub: "epub",
-    pdf: "pdf",
-    mobi: "mobi",
-    azw: "azw",
-    azw3: "azw3",
-    cbz: "cbz",
-    cbr: "cbz",
-    fb2: "fb2",
-    fbz: "fbz",
-    txt: "txt",
-    umd: "umd",
-  };
-  const format: Book["format"] = formatMap[ext] || "epub";
+  const fileName = importFileName(filePath);
+  const ext = ebookExtension(filePath);
+  const format = ebookFormat(ext);
   let title = fileName.replace(/\.\w+$/i, "") || originalBook.meta.title || "Untitled";
   let author = "";
   let fileHash: string | undefined;
@@ -870,25 +845,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const { DocumentLoader } = await import("@/lib/reader/document-loader");
 
       for (const filePath of filePaths) {
-        const fileName = decodeURIComponent(
-          filePath.replace(/\\/g, "/").split("/").pop() || "book",
-        );
+        const fileName = importFileName(filePath);
         try {
-          const ext = filePath.split(".").pop()?.toLowerCase() || "epub";
-          const formatMap: Record<string, Book["format"]> = {
-            epub: "epub",
-            pdf: "pdf",
-            mobi: "mobi",
-            azw: "azw",
-            azw3: "azw3",
-            cbz: "cbz",
-            cbr: "cbz",
-            fb2: "fb2",
-            fbz: "fbz",
-            txt: "txt",
-            umd: "umd",
-          };
-          const format: Book["format"] = formatMap[ext] || "epub";
+          const ext = ebookExtension(filePath);
+          const format = ebookFormat(ext);
           let title = fileName.replace(/\.\w+$/i, "") || "Untitled";
           let author = "";
           let coverUrl: string | undefined;

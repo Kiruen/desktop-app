@@ -8,6 +8,7 @@ export type {
   TTSEngine,
   TTSConfig,
   TTSPlayState,
+  TTSPlaybackPhase,
   TTSProfile,
   TTSProviderDefinition,
   TTSProviderType,

@@ -29,7 +29,8 @@ export const usePdfShortcuts = create<{ overrides: Overrides; set: (id: CommandI
   }), { name: "pdf-shortcuts-v1" }),
 );
 export function keysFor(id: CommandId, overrides: Overrides): readonly string[] {
-  return overrides[id] ?? pdfCommands.find(c => c[0] === id)![3];
+  const saved = overrides[id] ?? pdfCommands.find(c => c[0] === id)![3];
+  return saved.map(key => key === "," || key.endsWith("+,") ? key.slice(0, -1) + "Comma" : key);
 }
 export function shortcutOwner(chord: string, overrides: Overrides) {
   return pdfCommands.find(c => keysFor(c[0], overrides).includes(chord));
@@ -37,6 +38,60 @@ export function shortcutOwner(chord: string, overrides: Overrides) {
 export function shortcutChord(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey">) {
   const { key } = event;
   if (["Control", "Shift", "Alt", "Meta", "Dead", "Unidentified", "Process"].includes(key)) return "";
-  const name = key === " " ? "Space" : key === "+" ? "Plus" : key.length === 1 ? key.toUpperCase() : key;
+  const name = key === " " ? "Space" : key === "+" ? "Plus" : key === "," ? "Comma" : key.length === 1 ? key.toUpperCase() : key;
   return [event.ctrlKey || event.metaKey ? "Ctrl" : "", event.altKey ? "Alt" : "", event.shiftKey ? "Shift" : "", name].filter(Boolean).join("+");
+}
+
+// Keep a short binding available when a longer one starts with the same keys.
+export const sequenceTimeout = 900;
+export function createShortcutSequence(dispatch: (id: CommandId) => void) {
+  let prefix = "";
+  let pending: CommandId | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  function cancel() {
+    clearTimeout(timeout);
+    prefix = "";
+    pending = undefined;
+  }
+  function finish() {
+    const id = pending;
+    cancel();
+    if (id) dispatch(id);
+  }
+  function match(path: string, overrides: Overrides) {
+    const exact = shortcutOwner(path, overrides);
+    const longer = pdfCommands.some(c => keysFor(c[0], overrides).some(k => k.startsWith(path + ",")));
+    if (!exact && !longer) return false;
+    clearTimeout(timeout);
+    if (exact) pending = exact[0];
+    if (longer) {
+      prefix = path;
+      timeout = setTimeout(finish, sequenceTimeout);
+    } else {
+      finish();
+    }
+    return true;
+  }
+  return {
+    cancel,
+    press(chord: string, overrides: Overrides, repeat: boolean) {
+      if (!chord) return false;
+      if (repeat) {
+        // Keep a held key from advancing or completing a pending sequence.
+        if (prefix) return true;
+        const exact = shortcutOwner(chord, overrides);
+        if (exact && ["prev", "next", "zoomIn", "zoomOut"].includes(exact[0]) &&
+            !pdfCommands.some(c => keysFor(c[0], overrides).some(k => k.startsWith(chord + ",")))) {
+          dispatch(exact[0]);
+          return true;
+        }
+        return Boolean(exact || pdfCommands.some(c => keysFor(c[0], overrides).some(k => k.startsWith(chord + ","))));
+      }
+      if (prefix) {
+        if (match(prefix + "," + chord, overrides)) return true;
+        finish();
+      }
+      return match(chord, overrides);
+    },
+  };
 }

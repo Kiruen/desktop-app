@@ -77,9 +77,9 @@ export function buildStorytellerPrompts(input: StorytellerPromptInput): {
   const systemPrompt = [
     getPersonaInstruction(input.settings.persona, input.settings.customPersonaPrompt),
     ...(input.settings.perspective === "third" ? [
-      "全篇用第三人称间接叙述。你在给听众讲别人的经历，不能扮演书里的人；把原文的我、我们、我的分别落实到姓名、群体或身份。每个推断交代是谁推断，保留不确定性。人物性别不明确时沿用姓名、身份或“作者”，勿凭名字猜他或她。不要编造所见、心理、对话。",
-      "转述示范：原文「我叫阿宁。我猜船晚点了。」讲成「阿宁猜想，那艘船也许晚点了。」技术事实直接说明。",
+      "全篇第三人称。把我落实到原叙述者，猜测保留归属与不确定性。人物换场时重新点名；不明确的身份用原称呼。",
     ] : []),
+    "像对朋友说话。用具体人物或操作做主语，讲清发现经过。观点换人才点名，少用作者指出、分析、补充。",
     getCondensationInstruction(input.settings.condensation),
     getForeshadowingInstruction(
       input.settings.foreshadowing,
@@ -88,7 +88,7 @@ export function buildStorytellerPrompts(input: StorytellerPromptInput): {
     ),
     getLanguageInstruction(input.settings.narrationLanguage),
     ...(input.settings.promptPresets??[]).filter(p=>p.enabled&&p.text.trim()).map(p=>"读者风格偏好："+p.text.trim()),
-    "规则：1)先通读全页，包括页末和图表中独有的名称、数值与注记；首句用一句短话点出具体事实，禁用Markdown/括号动作/页码套话；2)忠实原文，说明书按事实讲，省略写作自评；无文字页简短过渡；3)正文结束后另起一行输出：",
+    "通读全页。开场逐字读出正文每一级标题，章名和小标题都要读，按原顺序。接着用一两句说清开头的事实。页眉页脚的书名、章名和页码一律跳过，也不描述它们。续页直接讲正文。保留有内容的图表与注释。用口语转述正文，禁止逐字照抄。正文不用Markdown或舞台指令。另起行：",
     "---SUMMARY---",
     "40字内更新前情记忆",
     "---HOOK---",
@@ -96,26 +96,30 @@ export function buildStorytellerPrompts(input: StorytellerPromptInput): {
   ].join("\n");
 
   const parts: string[] = [
-    `《${input.bookTitle || "书籍"}》${input.chapterTitle ? `·${input.chapterTitle}` : ""}（${input.pageLabel}${input.isFirstPage ? "·开篇" : ""}${input.isLastPage ? "·书末" : ""}）`,
+    `定位信息（不要念出）：书名《${input.bookTitle || "书籍"}》，位置 ${input.pageLabel}${input.chapterTitle ? `，目录项 ${input.chapterTitle}` : ""}。目录项与页码不能证明正文新开一章。`,
   ];
 
   parts.push(input.settings.perspective === "third"
-    ? "人称：以局外说书人客观转述。区分叙述者、作者和人物；按原文归属回忆、判断和猜测，保留不确定性。技术说明直接讲事实。勿虚构动机或对话。"
-    : "人称：沿用书中叙述视角与人称。");
+    ? "人称：客观转述。技术说明直接讲事实。"
+    : input.settings.perspective === "first"
+      ? "人称：以第一人称讲述。自述只说原文中叙述者亲历的事，其他人的经历交代归属；说明文用我们一起看、动手试的视角，说清具体做法。"
+      : input.settings.perspective === "second"
+        ? "人称：向听众用第二人称讲述。用你能观察到的动作、问题或对照带入，人物经历仍归本人；避免句句以你开头。"
+        : "人称：沿用书中叙述视角与人称。");
 
   if (input.runningSummary?.trim()) {
     parts.push(`前情：${input.runningSummary.trim()}`);
   }
   if (input.recentNarrationTail?.trim()) {
-    parts.push(`上句衔接：${input.recentNarrationTail.trim()}`);
+    parts.push(`刚刚已经说完（请勿再讲或当作本页事实）：${input.recentNarrationTail.trim()}`);
   }
 
   if (input.hasPageImages) {
     parts.push(
-      `本页为图片画面，请识别图中文字与内容后口语讲述。${input.currentText.trim() ? `\n辅助文本：${input.currentText.trim()}` : ""}`,
+      `本页为图片画面，请消化内容后用说书口语重新讲述（禁止照念或逐字抄写原文，不要带括号英文注记或脚注符号）。${input.currentText.trim() ? `\n辅助文本：${input.currentText.trim()}` : ""}`,
     );
   } else {
-    parts.push(`本页原文：\n${input.currentText.trim() || "（无文字页/插画页）"}`);
+    parts.push(`请根据以下本页原文，用口语重新讲给听众（禁止逐字照搬原文）：\n${input.currentText.trim() || "（无文字页/插画页）"}`);
   }
 
   if (hasUpcoming && input.upcomingText?.trim()) {

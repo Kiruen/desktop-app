@@ -149,9 +149,10 @@
     "bookNotFound": "書籍が見つかりません"
   },
   "home": {
-    "importPdf": "PDFをインポート",
-    "dropPdf": "インポートするPDFファイルをここにドロップします。",
-    "importPdfFailed": "PDFをインポートできませんでした。",
+    "importFolder": "フォルダーをインポート",
+    "importFolderHint": "選んだフォルダーの直下にある本をインポートします。",
+    "noImportableBooks": "対応する本が見つかりませんでした。",
+    "importBooksFailed": "本をインポートできませんでした。",
     "library": "ライブラリ",
     "addBook": "本を追加",
     "foundBooks": "'{{query}}'で{{count}}冊見つかりました",
@@ -159,7 +160,7 @@
     "tryDifferentSearch": "別の検索ワードをお試しください",
     "emptyLibrary": "ライブラリは空です。本をインポートして読書を始めましょう",
     "dropToUpload": "ここにドロップしてアップロード",
-    "supportedFormat": "対応形式: .epub, .pdf, .mobi, .azw, .azw3, .fb2, .fbz, .cbz",
+    "supportedFormat": "対応形式: .epub, .pdf, .mobi, .azw, .azw3, .fb2, .fbz, .cbz, .cbr, .txt, .umd",
     "importBooks": "本をインポート",
     "new": "新着",
     "complete": "完了",

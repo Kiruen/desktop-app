@@ -1,7 +1,9 @@
 import type { HighlightColor } from "@app/core/types";
 import { HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_HEX } from "@app/core/types";
 import { cn } from "@app/core/utils";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
+  BookOpenText,
   Underline, Strikethrough,
   Check,
   Copy,
@@ -33,6 +35,7 @@ interface SelectionPopoverProps {
   onTranslate: () => void;
   onAskAI: () => void;
   onSpeak: () => void;
+  onStorytell: () => void;
   onClose: () => void;
 }
 
@@ -52,6 +55,7 @@ export function SelectionPopover({
   onTranslate,
   onAskAI,
   onSpeak,
+  onStorytell,
   onClose,
 }: SelectionPopoverProps) {
   const { t } = useTranslation();
@@ -97,6 +101,7 @@ export function SelectionPopover({
     { icon: Languages, label: t("reader.translate"), onClick: onTranslate },
     { icon: Sparkles, label: t("reader.askAI"), onClick: onAskAI },
     { icon: Headphones, label: t("tts.speakSelection"), onClick: onSpeak },
+    { icon: BookOpenText, label: t("reader.storyFromSelection", "Start storytelling here"), onClick: onStorytell },
     ...(annotated
       ? [
           {
@@ -136,15 +141,18 @@ export function SelectionPopover({
   });
 
   return (
+    <TooltipProvider delayDuration={300}>
     <div ref={overlayRef} className="absolute inset-0 z-50">
       <button
         type="button"
         aria-label={t("common.close")}
+        title={t("common.close")}
         className="absolute inset-0 cursor-default"
         onClick={onClose}
       />
       <div
         ref={popoverRef}
+        data-selection-popover=""
         className="absolute z-10 flex flex-col items-center gap-1"
         style={{ left: clampedPosition.x, top: clampedPosition.y }}
       >
@@ -152,29 +160,34 @@ export function SelectionPopover({
         {showColors && (
           <div className="flex items-center gap-1 rounded-lg border border-border bg-background p-1.5 shadow-lg">
             {HIGHLIGHT_COLORS.map((color) => (
+              <Tooltip key={color}>
+              <TooltipTrigger asChild>
               <button
                 type="button"
-                key={color}
                 className={cn(
                   "flex h-6 w-6 items-center justify-center rounded-full transition-transform hover:scale-110",
                 )}
                 style={{ backgroundColor: HIGHLIGHT_COLOR_HEX[color] }}
-                title={t(`reader.color.${color}`)}
+                aria-label={t(`highlights.${color}`)}
                 onClick={() => handleColorSelect(color)}
               >
                 {selectedColor === color && (
                   <Check className="h-3.5 w-3.5 text-white drop-shadow-md" />
                 )}
               </button>
+              </TooltipTrigger>
+              <TooltipContent>{t(`highlights.${color}`)}</TooltipContent>
+              </Tooltip>
             ))}
           </div>
         )}
 
         <div className="flex items-center gap-0.5 rounded-lg border border-border bg-background p-1 shadow-lg">
           {buttons.map((btn) => (
+            <Tooltip key={btn.label}>
+            <TooltipTrigger asChild>
             <button
               type="button"
-              key={btn.label}
               className={cn(
                 "flex h-8 w-8 items-center justify-center rounded-md transition-colors",
                 "hover:bg-muted",
@@ -182,14 +195,18 @@ export function SelectionPopover({
                 btn.isDestructive &&
                   "text-muted-foreground hover:bg-destructive/10 hover:text-destructive",
               )}
-              title={btn.label}
+              aria-label={btn.label}
               onClick={btn.onClick}
             >
               <btn.icon className="h-4 w-4" />
             </button>
+            </TooltipTrigger>
+            <TooltipContent>{btn.label}</TooltipContent>
+            </Tooltip>
           ))}
         </div>
       </div>
     </div>
+    </TooltipProvider>
   );
 }

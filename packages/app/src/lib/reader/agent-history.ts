@@ -1,7 +1,7 @@
 import { create } from "zustand";
 export interface AgentEvent { at:number; stage:string; detail:string; action?:string; output?:string }
 export interface AgentRun {
-  id:string; book:string; page:number; source:string; fingerprint:string; provider:string; model:string;
+  id:string; book:string; page:number; source:string; inputMode?:string; imageCount?:number; imageQuality?:string; fingerprint:string; provider:string; model:string;
   trigger:string; started:number; finished?:number;
   status:"planning"|"running"|"completed"|"skipped"|"cancelled"|"failed"|"interrupted"; events:AgentEvent[];
 }

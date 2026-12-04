@@ -39,6 +39,7 @@ export interface BookMetadata {
 }
 
 export interface BookDoc {
+  destroy?: () => void | Promise<void>;
   metadata: BookMetadata;
   rendition?: {
     layout?: "pre-paginated" | "reflowable";

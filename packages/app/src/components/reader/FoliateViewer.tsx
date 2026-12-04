@@ -1,5 +1,4 @@
 import {useOcrJobs,ocrKey} from "@/lib/reader/page-ocr";
-import { invoke as invokeNative } from "@tauri-apps/api/core";
 import { readableEvidence } from "@app/core/storyteller";
 import type { ScanRow, StorySourceCue } from "@app/core/storyteller";
 import { pdfTextSelection, type PdfTextSelection } from "@/lib/reader/pdf-edits";
@@ -765,6 +764,178 @@ export interface TTSSegmentDetail {
   cfi: string;
 }
 
+type DocRect = { left: number; top: number; right?: number; bottom?: number; width: number; height: number };
+
+function findFixedDocSentenceRects(
+  doc: Document,
+  bookKey: string,
+  pageIndex: number,
+  text: string,
+): DocRect[] {
+  const compact = (value: string) => value.replace(/\s/g, "");
+  const target = compact(text);
+  if (!target) return [];
+
+  const spans = [...doc.querySelectorAll(".textLayer span")].filter((span) => !span.childElementCount);
+  if (spans.length > 0) {
+    const tokens = spans.map((span) => compact(span.textContent ?? ""));
+    const start = tokens.join("").indexOf(target);
+    if (start >= 0) {
+      let offset = 0;
+      return spans.flatMap((span, i) => {
+        const end = offset + tokens[i].length;
+        const selected = end > start && offset < start + target.length && tokens[i].length > 0;
+        offset = end;
+        return selected ? [span.getBoundingClientRect()] : [];
+      });
+    }
+  }
+
+  // Fallback for scanned PDFs using background OCR line boxes
+  const ocr = useOcrJobs.getState().jobs[ocrKey(bookKey, pageIndex + 1)];
+  const surface = (doc.querySelector("canvas") ?? doc.querySelector("#canvas"))?.getBoundingClientRect();
+  if (!ocr?.lines?.length || !surface?.width || !surface?.height) return [];
+
+  const lineTokens = ocr.lines.map((line) => compact(line.text));
+  const ocrStart = lineTokens.join("").indexOf(target);
+  if (ocrStart < 0) return [];
+
+  let offset = 0;
+  return ocr.lines.flatMap((line, i) => {
+    const end = offset + lineTokens[i].length;
+    const selected = end > ocrStart && offset < ocrStart + target.length && lineTokens[i].length > 0;
+    offset = end;
+    return selected
+      ? [{
+          left: surface.left + line.x * surface.width,
+          top: surface.top + line.y * surface.height,
+          width: line.w * surface.width,
+          height: line.h * surface.height,
+        }]
+      : [];
+  });
+}
+
+function getRectsUnion(rects: ReadonlyArray<{ left: number; top: number; right?: number; bottom?: number; width?: number; height?: number }>) {
+  let minLeft = Infinity;
+  let minTop = Infinity;
+  let maxRight = -Infinity;
+  let maxBottom = -Infinity;
+  for (const r of rects) {
+    const right = r.right ?? r.left + (r.width ?? 0);
+    const bottom = r.bottom ?? r.top + (r.height ?? 0);
+    if (right - r.left <= 0 && bottom - r.top <= 0) continue;
+    minLeft = Math.min(minLeft, r.left);
+    minTop = Math.min(minTop, r.top);
+    maxRight = Math.max(maxRight, right);
+    maxBottom = Math.max(maxBottom, bottom);
+  }
+  return Number.isFinite(minTop) && Number.isFinite(maxBottom)
+    ? { minLeft, minTop, maxRight, maxBottom }
+    : null;
+}
+
+function scrollFixedDocRectsIntoView(
+  view: FoliateView,
+  doc: Document,
+  rects: ReadonlyArray<{ left: number; top: number; right?: number; bottom?: number; width?: number; height?: number }>,
+) {
+  const renderer = view.renderer as HTMLElement | null;
+  const frameEl = doc.defaultView?.frameElement as HTMLElement | null;
+  const bounds = getRectsUnion(rects);
+  if (!renderer || !frameEl || !bounds) return;
+
+  const rRect = renderer.getBoundingClientRect();
+  if (!rRect.width || !rRect.height) return;
+
+  const frameRect = frameEl.getBoundingClientRect();
+  const docW = doc.documentElement?.clientWidth || frameRect.width || 1;
+  const docH = doc.documentElement?.clientHeight || frameRect.height || 1;
+  const scaleX = frameRect.width / Math.max(1, docW);
+  const scaleY = frameRect.height / Math.max(1, docH);
+
+  const screenLeft = frameRect.left + bounds.minLeft * scaleX;
+  const screenRight = frameRect.left + bounds.maxRight * scaleX;
+  const screenTop = frameRect.top + bounds.minTop * scaleY;
+  const screenBottom = frameRect.top + bounds.maxBottom * scaleY;
+
+  const topPad = Math.min(56, rRect.height * 0.14);
+  const bottomPad = Math.min(130, rRect.height * 0.25);
+  const sidePad = Math.min(24, rRect.width * 0.08);
+  const safeTop = rRect.top + topPad;
+  const safeBottom = Math.max(safeTop + 24, rRect.bottom - bottomPad);
+  const safeLeft = rRect.left + sidePad;
+  const safeRight = Math.max(safeLeft + 24, rRect.right - sidePad);
+
+  let deltaY = 0;
+  if (screenTop < safeTop || screenBottom > safeBottom) {
+    const targetCenter = rRect.top + rRect.height * 0.38;
+    const markHeight = screenBottom - screenTop;
+    const markCenter = (screenTop + screenBottom) / 2;
+    deltaY = markHeight > safeBottom - safeTop
+      ? screenTop - safeTop
+      : markCenter - targetCenter;
+  }
+
+  let deltaX = 0;
+  if (renderer.scrollWidth > renderer.clientWidth + 2 && (screenLeft < safeLeft || screenRight > safeRight)) {
+    deltaX = (screenLeft + screenRight) / 2 - (rRect.left + rRect.width / 2);
+  }
+
+  if (Math.abs(deltaY) > 2 || Math.abs(deltaX) > 2) {
+    renderer.scrollBy({ top: deltaY, left: deltaX, behavior: "smooth" });
+  }
+}
+
+function scrollReflowAnchorIntoView(
+  view: FoliateView,
+  doc: Document,
+  anchored: Range | Element | null | undefined,
+) {
+  const renderer = view.renderer as (HTMLElement & {
+    scrolled?: boolean;
+    scrollToAnchor?: (anchor: Range | Element, select?: boolean, smooth?: boolean) => Promise<void> | void;
+  }) | null;
+  if (!renderer || !anchored) return;
+
+  const rects =
+    anchored instanceof Range
+      ? Array.from(anchored.getClientRects())
+      : typeof (anchored as Element).getBoundingClientRect === "function"
+        ? [(anchored as Element).getBoundingClientRect()]
+        : [];
+  const bounds = getRectsUnion(rects);
+  if (!bounds) return;
+
+  const rRect = renderer.getBoundingClientRect();
+  const frameEl = doc.defaultView?.frameElement as HTMLElement | null;
+  if (!rRect.width || !rRect.height || !frameEl) return;
+  const frameRect = frameEl.getBoundingClientRect();
+
+  if (renderer.scrolled) {
+    const screenTop = frameRect.top + bounds.minTop;
+    const screenBottom = frameRect.top + bounds.maxBottom;
+    const topPad = Math.min(56, rRect.height * 0.14);
+    const bottomPad = Math.min(130, rRect.height * 0.25);
+    if (screenTop < rRect.top + topPad || screenBottom > rRect.bottom - bottomPad) {
+      const el =
+        anchored instanceof Element
+          ? anchored
+          : anchored.startContainer.nodeType === Node.ELEMENT_NODE
+            ? (anchored.startContainer as Element)
+            : anchored.startContainer.parentElement;
+      el?.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
+    }
+    return;
+  }
+
+  const screenLeft = frameRect.left + bounds.minLeft;
+  const screenRight = frameRect.left + bounds.maxRight;
+  if (screenLeft < rRect.left - 4 || screenRight > rRect.right + 4) {
+    void renderer.scrollToAnchor?.(anchored, false, true);
+  }
+}
+
 /** Imperative handle exposed to parent via ref */
 export interface FoliateViewerHandle {
   goNext: () => void;
@@ -788,7 +959,7 @@ export interface FoliateViewerHandle {
   clearSearch: () => void;
   getView: () => FoliateView | null;
   /** Get visible text on the current page for TTS */
-  scanImage:(index:number)=>Promise<string|null>;
+  scanImage:(index:number, signal?:AbortSignal)=>Promise<string|null>;
   referenceImage:(index:number,text:string)=>Promise<string | undefined>;
   readAgentPage:(index:number)=>Promise<string>;
   getVisibleText: () => string;
@@ -800,6 +971,7 @@ export interface FoliateViewerHandle {
   ) => Promise<{ before: TTSSegmentDetail[]; after: TTSSegmentDetail[] }>;
   highlightStorySource: (index: number, cue?: StorySourceCue | null) => void;
   getStorytellerPageSnapshot: (options?: {
+    signal?: AbortSignal;
     lookaheadPages?: number;
         recallPages?: number;
     nextSpreadPreview?: boolean;
@@ -808,7 +980,7 @@ export interface FoliateViewerHandle {
     pageInputMode?: StorytellerPageInputMode;
     imageQuality?: StorytellerImageQuality;
   }) => Promise<StorytellerPageSnapshot | null>;
-  setTTSHighlight: (cfi: string | null, color?: string) => Promise<void>;
+  setTTSHighlight: (cfi: string | null, color?: string, text?: string) => Promise<void>;
   /** Extract all paragraphs from current section for chapter translation */
   getChapterParagraphs: () => ChapterParagraph[];
   /** Inject translated paragraphs below each original paragraph */
@@ -919,7 +1091,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           isLight = canvas ? analyzeCanvasIsLight(canvas) : true;
           cache.set(index, isLight);
         }
-        doc.documentElement.style.setProperty("--app-pdf-filter", isLight ? filter : "none");
+        const activeFilter = PDF_THEME_FILTERS[getAppTheme()];
+        doc.documentElement.style.setProperty("--app-pdf-filter", isLight ? activeFilter ?? "none" : "none");
       },
       [bookKey],
     );
@@ -978,7 +1151,6 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             const view = viewRef.current;
             if (view && viewReady) {
               applyRendererStyles(view, viewSettings, isFixedLayout, newTheme);
-              reapplyPdfThemeFilters(newTheme);
             }
             return newTheme;
           }
@@ -992,7 +1164,11 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       });
 
       return () => observer.disconnect();
-    }, [viewSettings, isFixedLayout, viewReady, reapplyPdfThemeFilters]);
+    }, [viewSettings, isFixedLayout, viewReady]);
+
+    useEffect(() => {
+      if (viewReady) reapplyPdfThemeFilters(appTheme);
+    }, [appTheme, reapplyPdfThemeFilters, viewReady]);
 
     const ttsHighlightKeyRef = useRef<string | null>(null);
 
@@ -1125,6 +1301,9 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           overlayer.add("app-tts-engine-hl", renderRange, Overlayer.highlight, {
             color: ttsHighlightStateRef.current.color || "rgba(96, 165, 250, 0.35)",
           });
+          if (!isFixedLayout && renderTarget.doc) {
+            scrollReflowAnchorIntoView(view, renderTarget.doc, renderRange);
+          }
         } catch {
           // no-op
         }
@@ -1137,9 +1316,22 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
 
     const getVisibleFixedLayoutIndices = useCallback(
       (view: FoliateView, contents: RendererContent[]): number[] => {
-        const renderer = view.renderer as unknown as { index?: number } | null;
+        const renderer = view.renderer as unknown as (HTMLElement & { index?: number; scrolled?: boolean }) | null;
+        const fallbackIndex =
+          (typeof renderer?.index === "number" && renderer.index >= 0 ? renderer.index : undefined) ??
+          (view.lastLocation as { section?: { current?: number } } | undefined)?.section?.current ??
+          0;
+        const rendererRect = renderer?.scrolled ? renderer.getBoundingClientRect() : null;
+
         const detectedIndices = contents
-          .filter((item) => item?.visible !== false && item?.doc)
+          .filter((item) => {
+            if (item?.visible === false || !item?.doc) return false;
+            if (!rendererRect || !rendererRect.height) return true;
+            const frameEl = item.doc.defaultView?.frameElement as HTMLElement | null;
+            if (!frameEl) return true;
+            const rect = frameEl.getBoundingClientRect();
+            return rect.bottom > rendererRect.top + 8 && rect.top < rendererRect.bottom - 8;
+          })
           .map((item) => {
             if (typeof item.index === "number" && item.index >= 0) return item.index;
             const mapped = item.doc ? pdfDocIndexRef.current.get(item.doc) : undefined;
@@ -1147,25 +1339,50 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           })
           .filter((idx): idx is number => idx !== null);
 
-        const fallbackIndex =
-          (view.lastLocation as { section?: { current?: number } } | undefined)?.section?.current ??
-          (typeof renderer?.index === "number" && renderer.index >= 0 ? renderer.index : 0);
-
-        return Array.from(
+        const list = Array.from(
           new Set(detectedIndices.length > 0 ? detectedIndices : [fallbackIndex]),
         ).sort((a, b) => a - b);
+
+        return renderer?.scrolled
+          ? list.filter((idx) => idx >= fallbackIndex)
+          : list;
       },
       [],
     );
 
+    const raceAbortSignal = <T,>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
+      if (!signal) return promise;
+      signal.throwIfAborted();
+      return new Promise<T>((resolve, reject) => {
+        const onAbort = () =>
+          reject(signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        promise.then(
+          (value) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(value);
+          },
+          (error) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(error);
+          },
+        );
+      });
+    };
+
     const readSectionPlainText = useCallback(
-      async (sectionIndex: number): Promise<string> => {
+      async (sectionIndex: number, includeOcrFallback = true, signal?: AbortSignal, margins?: (ScanRow & { text: string })[]): Promise<string> => {
+        signal?.throwIfAborted();
         const section = bookDoc.sections?.[sectionIndex];
         if (!section?.createDocument) return "";
         try {
-          const doc = await section.createDocument();
-          return doc.body?.textContent?.trim() || useOcrJobs.getState().jobs[ocrKey(bookKey,sectionIndex+1)]?.lines.map(l=>l.text).join("\n") || "";
-        } catch {
+          const doc = await raceAbortSignal(section.createDocument(), signal);
+          if (margins && doc.body?.dataset.marginLines) margins.push(...JSON.parse(doc.body.dataset.marginLines));
+          return doc.body?.textContent?.trim() || (includeOcrFallback
+            ? useOcrJobs.getState().jobs[ocrKey(bookKey,sectionIndex+1)]?.lines.map(l=>l.text).join("\n")
+            : "") || "";
+        } catch (error) {
+          if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
           return "";
         }
       },
@@ -1206,7 +1423,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           ctx.fillStyle = "#ffffff";
           ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
           ctx.drawImage(source, 0, 0, outCanvas.width, outCanvas.height);
-          return outCanvas.toDataURL("image/jpeg", preset.jpegQuality);
+          try { return outCanvas.toDataURL("image/jpeg", preset.jpegQuality); }
+          finally { outCanvas.width = outCanvas.height = 0; }
         } catch {
           return null;
         }
@@ -1796,6 +2014,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
 
     const getStorytellerPageSnapshot = useCallback(
       async (options?: {
+        signal?: AbortSignal;
         lookaheadPages?: number;
         recallPages?: number;
         nextSpreadPreview?: boolean;
@@ -1807,6 +2026,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         const view = viewRef.current;
         if (!view) return null;
 
+        const signal = options?.signal;
+        signal?.throwIfAborted();
         const lookaheadPages = Math.max(0, Math.min(400, options?.lookaheadPages ?? 0));
         const pageInputMode = options?.pageInputMode ?? "text";
         const imageQuality = options?.imageQuality ?? "low";
@@ -1830,33 +2051,54 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           const lastIdx = firstIdx;
           const liveDoc = contents.find((item) => item.index === firstIdx ||
             (item.doc && pdfDocIndexRef.current.get(item.doc) === firstIdx))?.doc;
-          const extracted = (await readSectionPlainText(firstIdx)) ||
+          const margins: (ScanRow & { text: string })[] = [];
+          const embeddedText = (await readSectionPlainText(firstIdx, false, signal, margins)) ||
             liveDoc?.querySelector(".textLayer")?.textContent?.trim() || "";
+          const jobs = useOcrJobs.getState().jobs;
+          const cachedOcr = jobs[ocrKey(bookKey, firstIdx + 1)];
+          const edgeKey = (text: string) => text.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
+          const neighboringLines = [firstIdx - 1, firstIdx, firstIdx + 2, firstIdx + 3]
+            .flatMap(page => jobs[ocrKey(bookKey, page)]?.lines ?? []);
+          for (const line of cachedOcr?.lines ?? []) {
+            if ((line.y < 0.15 || line.y > 0.92) && line.text.length <= 72 && (
+              /丛书|FIRST\s*MOVER|第\s*[\d一二三四五六七八九十]+\s*章.*[|｜]/iu.test(line.text) ||
+              (edgeKey(line.text).length >= 3 && neighboringLines.some(other =>
+                Math.abs(other.y - line.y) < 0.025 && edgeKey(other.text) === edgeKey(line.text)))
+            )) {
+              margins.push(line);
+            }
+          }
+          const extracted = embeddedText || cachedOcr?.lines.map(line => line.text).join("\n") || "";
+          signal?.throwIfAborted();
           const brokenText=Boolean(extracted && !readableEvidence(extracted));
           const combinedText=brokenText ? extracted.split(/[\n\uFFFD\u25A0\u25A1\u25AF\uE000-\uF8FF\x00-\x08]+/u).filter(part => part.trim().length >= 2 && readableEvidence(part)).join("\n") : extracted;
           const section = bookDoc.sections?.[firstIdx] as {
-            hasStoryVisuals?: () => Promise<boolean>;
-            renderStoryImage?: (quality: StorytellerImageQuality, includeDetails?: boolean) =>
-              Promise<{ url: string; ocrUrl?: string; regions: ScanRow[][]; details?: string[] }>;
+            hasStoryVisuals?: (signal?: AbortSignal) => Promise<boolean>;
+            renderStoryImage?: (quality: StorytellerImageQuality, includeDetails?: boolean, signal?: AbortSignal,
+              ocrOnly?: boolean, fastOverview?: boolean, margins?: ScanRow[]) =>
+              Promise<{ url: string; regions: ScanRow[][]; details?: string[] }>;
           } | undefined;
           let scanText: string[] | undefined;
           let unassignedLines: string[] | undefined;
           let scanRegions: ScanRow[][] | undefined;
           let pageImages: string[] | undefined;
           // A text layer can contain just a running header on an otherwise scanned page.
-          const hasVisuals = brokenText || !combinedText.trim() || (await section?.hasStoryVisuals?.() ?? true);
+          const hasVisuals = brokenText || !combinedText.trim() || (await section?.hasStoryVisuals?.(signal) ?? true);
+          signal?.throwIfAborted();
           const needsImage = pageInputMode === "image" || hasVisuals;
           if (needsImage) {
+            const fastOverview = !embeddedText || !readableEvidence(embeddedText);
             const image = section?.renderStoryImage
-              ? await section.renderStoryImage(imageQuality, hasVisuals)
-              : { url: liveDoc && await captureFixedPageAsDataUrl(liveDoc, imageQuality), regions: [], details: [], ocrUrl: undefined };
+              ? await section.renderStoryImage(imageQuality, hasVisuals, signal, false, fastOverview, margins)
+              : { url: liveDoc && await captureFixedPageAsDataUrl(liveDoc, imageQuality), regions: [], details: [] };
+            signal?.throwIfAborted();
             if (!image?.url) throw new Error("无法读取本页画面");
             pageImages = [image.url, ...(image.details ?? [])];
             scanRegions = image.regions;
-            if (hasVisuals && image.ocrUrl) {
-              const lines = await invokeNative<Array<{ text: string; x: number; y: number }>>(
-                "recognize_story_lines", { jpeg: image.ocrUrl.split(",")[1] },
-              ).catch(() => []);
+            if (hasVisuals && cachedOcr?.state === "done") {
+              const lines = cachedOcr.lines.filter(line => !margins.includes(line)).map(line => ({
+                text: line.text, x: line.x, y: line.y + line.h / 2,
+              }));
               const assigned = new Set<typeof lines[number]>();
               scanText = image.regions.map(rows => lines.filter(line => rows.some(row =>
                 line.y >= row.y - 0.002 && line.y <= row.y + row.h + 0.002 &&
@@ -1871,25 +2113,36 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
 
           // With a genuine text layer, prefer its exact anchors to unlabelled image bands.
           if (combinedText.trim() && !scanText?.some(Boolean)) scanRegions = undefined;
-          const previousPages = [];
-          for (let index = firstIdx - 1; index >= Math.max(0,firstIdx-(options?.recallPages ?? 0)); index--){
-            const text = await readSectionPlainText(index);
-            if(text) previousPages.push({page:index+1,text:text.slice(0,1200)});
+          const previousPages: { page: number; text: string }[] = [];
+          const upcomingParts: string[] = [];
+          const contextSignal = signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(3000)])
+            : AbortSignal.timeout(3000);
+          try {
+            for (let index = firstIdx - 1; index >= Math.max(0,firstIdx-(options?.recallPages ?? 0)); index--){
+              contextSignal.throwIfAborted();
+              const text = await readSectionPlainText(index, true, contextSignal);
+              if(text) previousPages.push({page:index+1,text:text.slice(0,1200)});
+            }
+            const horizon = Math.min(lookaheadPages,totalSections-lastIdx-1);
+            const distances = [...new Set([10, Math.round(horizon*.25), Math.round(horizon*.6), horizon])]
+              .filter(d => d>=10 && d<=horizon);
+            for (const d of distances) {
+              contextSignal.throwIfAborted();
+              const index=lastIdx+d;
+              const text=await readSectionPlainText(index, true, contextSignal);
+              if (text) upcomingParts.push("[P."+(index+1)+"] "+text.slice(0,1500));
+            }
+          } catch {
+            signal?.throwIfAborted();
           }
-          const horizon = Math.min(lookaheadPages,totalSections-lastIdx-1);
-          const distances = [...new Set([10, Math.round(horizon*.25), Math.round(horizon*.6), horizon])]
-            .filter(d => d>=10 && d<=horizon);
-          const upcomingParts = await Promise.all(distances.map(async d => {
-            const index=lastIdx+d;
-            const text=await readSectionPlainText(index);
-            return text ? "[P."+(index+1)+"] "+text.slice(0,1500) : "";
-          }));
 
           return {
             pageKey: `fixed:${firstIdx}`,
             pageLabel: `${firstIdx + 1} / ${totalSections}`,
             chapterTitle: spreadOffset || options?.sectionIndex !== undefined ? "" : chapterTitle,
             currentText: combinedText,
+            marginLines: margins.map(line => line.text),
             pageImages,
             scanRegions,
             scanText,
@@ -1971,6 +2224,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
       [
         bookDoc.rendition?.spread,
         bookDoc.sections,
+        bookKey,
         captureFixedPageAsDataUrl,
         getTTSSegmentContext,
         getVisibleFixedLayoutIndices,
@@ -2093,11 +2347,13 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           viewRef.current?.clearSearch();
         },
         getView: () => viewRef.current,
-        scanImage:async(index:number)=>{
-          const section=bookDoc.sections?.[index] as {createDocument?:()=>Promise<Document>;renderStoryImage?:(q:string)=>Promise<{ocrUrl?:string}>}|undefined;
+        scanImage:async(index:number, signal?:AbortSignal)=>{
+          signal?.throwIfAborted();
+          const section=bookDoc.sections?.[index] as {createDocument?:()=>Promise<Document>;renderStoryImage?:(q:string, includeDetails?:boolean, signal?:AbortSignal, ocrOnly?:boolean)=>Promise<{ocrUrl?:string}>}|undefined;
           if(!section?.renderStoryImage)throw Error("无法渲染扫描页");
-          if((await section.createDocument?.())?.body.textContent?.trim())return null;
-          return (await section.renderStoryImage("high")).ocrUrl??null;
+          const doc = section.createDocument ? await raceAbortSignal(section.createDocument(), signal) : null;
+          if(doc?.body.textContent?.trim())return null;
+          return (await section.renderStoryImage("high", false, signal, true)).ocrUrl??null;
         },
         referenceImage:async(index,text)=>{
           const section=bookDoc.sections?.[index] as {referenceImage?:(text:string)=>Promise<string|undefined>} | undefined;
@@ -2118,7 +2374,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             if (!doc) continue;
             doc.querySelectorAll("[data-story-source]").forEach(el => el.remove());
             if (!cue || item.visible === false || (item.index ?? pdfDocIndexRef.current.get(doc)) !== index) continue;
-            const canvas = doc.querySelector("canvas");
+            const canvas = doc.querySelector("canvas") ?? doc.querySelector("#canvas");
             if (!canvas) continue;
             const page = canvas.getBoundingClientRect();
             let rects: Array<{ left: number; top: number; width: number; height: number }> = [];
@@ -2129,20 +2385,10 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
               rects = [{ left: page.left, top: page.top + page.height * cue.top / 100,
                 width: page.width, height: page.height * (cue.bottom - cue.top) / 100 }];
             } else {
-              const spans = [...doc.querySelectorAll(".textLayer span")].filter(span => !span.childElementCount);
-              const compact = (value: string) => value.replace(/\s/g, "");
-              const tokens = spans.map(span => compact(span.textContent ?? ""));
-              const target = compact(cue.text);
-              const start = tokens.join("").indexOf(target);
-              if (!target || start < 0) continue;
-              let offset = 0;
-              rects = spans.flatMap((span, i) => {
-                const end = offset + tokens[i].length;
-                const selected = end > start && offset < start + target.length && tokens[i].length;
-                offset = end;
-                return selected ? [span.getBoundingClientRect()] : [];
-              });
+              rects = findFixedDocSentenceRects(doc, bookKey, index, cue.text);
+              if (!rects.length) continue;
             }
+            const marks: HTMLElement[] = [];
             for (const rect of rects) {
               const mark = doc.createElement("div");
               mark.dataset.storySource = "true";
@@ -2163,22 +2409,89 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
                 }
               }
               doc.body.append(mark);
+              marks.push(mark);
+            }
+            if (marks.length > 0) {
+              requestAnimationFrame(() => {
+                if (doc.defaultView) {
+                  scrollFixedDocRectsIntoView(view, doc, marks.map((m) => m.getBoundingClientRect()));
+                }
+              });
             }
           }
         },
         getStorytellerPageSnapshot,
-        setTTSHighlight: async (cfi: string | null, color?: string) => {
+        setTTSHighlight: async (cfi: string | null, color?: string, text?: string) => {
+          const resolvedColor = color || "rgba(96, 165, 250, 0.35)";
           ttsHighlightStateRef.current = {
             cfi,
-            color: color || "rgba(96, 165, 250, 0.35)",
+            color: resolvedColor,
           };
+          const view = viewRef.current;
+
+          if (isFixedLayout && view) {
+            for (const item of getRendererContents(view)) {
+              item.doc?.querySelectorAll("[data-tts-source]").forEach((el) => el.remove());
+            }
+          }
+
           if (!cfi) {
             clearTTSHighlight();
             return;
           }
 
-          const view = viewRef.current;
           if (!view) return;
+
+          if (isFixedLayout && text) {
+            let targetIndex: number | undefined;
+            try {
+              targetIndex = view.resolveCFI?.(cfi)?.index;
+            } catch {
+              const m = cfi.match(/^epubcfi\(\/6\/(\d+)/);
+              if (m) targetIndex = Math.max(0, Math.round(Number(m[1]) / 2) - 1);
+            }
+            if (typeof targetIndex === "number") {
+              const targetItem = getRendererContents(view).find(
+                (item) =>
+                  item.doc &&
+                  item.visible !== false &&
+                  (item.index ?? pdfDocIndexRef.current.get(item.doc)) === targetIndex,
+              );
+              if (targetItem?.doc) {
+                const doc = targetItem.doc;
+                const rects = findFixedDocSentenceRects(doc, bookKey, targetIndex, text);
+                if (rects.length > 0) {
+                  const marks: HTMLElement[] = [];
+                  const sx = doc.defaultView?.scrollX ?? 0;
+                  const sy = doc.defaultView?.scrollY ?? 0;
+                  for (const rect of rects) {
+                    const mark = doc.createElement("div");
+                    mark.dataset.ttsSource = "true";
+                    mark.setAttribute("aria-hidden", "true");
+                    Object.assign(mark.style, {
+                      position: "absolute",
+                      pointerEvents: "none",
+                      left: rect.left + sx + "px",
+                      top: rect.top + sy + "px",
+                      width: rect.width + "px",
+                      height: rect.height + "px",
+                      background: resolvedColor,
+                      borderRadius: "2px",
+                      zIndex: "5",
+                    });
+                    doc.body.append(mark);
+                    marks.push(mark);
+                  }
+                  requestAnimationFrame(() => {
+                    if (doc.defaultView) {
+                      scrollFixedDocRectsIntoView(view, doc, marks.map((m) => m.getBoundingClientRect()));
+                    }
+                  });
+                  return;
+                }
+              }
+            }
+          }
 
           // Use foliate-tts: prefix so the key never collides with user annotation CFIs
           const key = `foliate-tts:${cfi}`;
@@ -2197,8 +2510,18 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             await view.addAnnotation({
               value: key,
               type: "tts-highlight",
-              color: color || "rgba(96, 165, 250, 0.35)",
+              color: resolvedColor,
             });
+            if (!isFixedLayout) {
+              const resolved = view.resolveCFI?.(cfi);
+              const targetItem =
+                resolved?.index != null
+                  ? getRendererContents(view).find((item) => item.doc && item.index === resolved.index)
+                  : null;
+              if (targetItem?.doc && resolved?.anchor) {
+                scrollReflowAnchorIntoView(view, targetItem.doc, resolved.anchor(targetItem.doc));
+              }
+            }
           } catch {
             // no-op
           }
@@ -2480,7 +2803,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         // PDF: follow the app theme with per-page smart inversion (dark/sepia)
         if (format === "PDF" && detail.doc) {
           pdfDocIndexRef.current.set(detail.doc, detail.index ?? 0);
-          void applyPdfPageThemeFilter(detail.doc, detail.index ?? 0, appTheme);
+          void applyPdfPageThemeFilter(detail.doc, detail.index ?? 0, getAppTheme());
         }
 
         // Inject ruby annotations if enabled for this book
@@ -3776,7 +4099,8 @@ function applyRendererSettings(
   if (!renderer) return;
 
   if (isFixedLayout) {
-    const isSinglePage = (settings.paginatedLayout ?? "double") === "single";
+    const isScrolled = settings.viewMode === "scroll";
+    const isSinglePage = isScrolled || (settings.paginatedLayout ?? "double") === "single";
     const spreadMode = isSinglePage ? "none" : "auto";
     // Fixed layout: single-page mode should scale to the page width so image-only
     // EPUBs do not look "shrunk inside a spread". Double-page mode still uses
@@ -3787,6 +4111,11 @@ function applyRendererSettings(
       view.book.rendition.spread = spreadMode;
     }
     renderer.setAttribute("spread", spreadMode);
+    if (isScrolled) {
+      renderer.setAttribute("flow", "scrolled");
+    } else {
+      renderer.removeAttribute("flow");
+    }
   } else {
     // Reflowable: columns, sizes, margins.
     // Foliate's `gap` is a percentage that drives BOTH the outer spacing

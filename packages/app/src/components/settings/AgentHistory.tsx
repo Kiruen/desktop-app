@@ -13,6 +13,7 @@ export function AgentHistory({book,page}:{book?:string;page?:number}) {
     {filtered.slice(0,visible).map(r=><details key={r.id} data-agent-status={r.status} className="rounded border p-2 text-sm">
       <summary className="cursor-pointer">第 {r.page} 页 · {r.events[r.events.length-1]?.stage} · {new Date(r.started).toLocaleTimeString()} {r.finished ? " · "+(r.finished-r.started)+" ms" : ""}</summary>
       <p className="break-all">{r.trigger} · {r.provider} · {r.model} · {r.book} · {r.id}</p>
+      {r.inputMode && <p>书页读取 · {{ text:"纯文字", smart:"智能识图", image:"PDF 截图" }[r.inputMode]} · {r.imageCount} 张图片 · {r.imageQuality}</p>}
       <details><summary>当时的书页原文</summary><pre className="whitespace-pre-wrap">{r.source}</pre></details>
       <ol>{r.events.map((e,i)=><li key={i} className="mt-2"><b>{new Date(e.at).toLocaleTimeString()} · {e.stage} {e.action}</b>
         <p className="whitespace-pre-wrap">{e.detail}</p>{e.output && <pre className="whitespace-pre-wrap break-all">{e.output}</pre>}</li>)}</ol>

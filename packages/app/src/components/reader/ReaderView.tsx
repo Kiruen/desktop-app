@@ -845,7 +845,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   });
 
   const { t } = useTranslation();
-  const isInitializedRef = useRef(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const ttsCoverSrc = useResolvedSrc(book?.meta.coverUrl);
 
@@ -861,7 +861,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     2000,
     keepControlsVisible,
   );
-  const isDoublePage = (viewSettings.paginatedLayout ?? "double") === "double";
+  const isDoublePage =
+    (viewSettings.viewMode ?? "paginated") !== "scroll" &&
+    (viewSettings.paginatedLayout ?? "double") === "double";
   const fixedLayoutZoom = normalizeFixedLayoutZoom(viewSettings.fixedLayoutZoom ?? 1);
   const handleFixedLayoutZoomChange = useCallback(
     (zoom: number) => {
@@ -964,17 +966,24 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   // --- Load book on mount ---
   useEffect(() => {
     // Wait for SQLite before the viewer consumes the saved CFI on its first mount.
-    if (!libraryLoaded || !book?.filePath || isInitializedRef.current) return;
-    isInitializedRef.current = true;
+    if (!libraryLoaded || !book?.filePath) return;
+    let disposed = false;
+    let ownedDocument: BookDoc | null = null;
 
     const initBook = async () => {
       try {
         setIsLoading(true);
         setError(null);
         const { bookDoc, format } = await loadAndParseBook(book.filePath!);
+        if (disposed) {
+          await bookDoc.destroy?.();
+          return;
+        }
+        ownedDocument = bookDoc;
         setBookDoc(bookDoc);
         setBookFormat(format);
       } catch (err) {
+        if (disposed) return;
         console.error("[ReaderView] Failed to load book:", err);
         setError(err instanceof Error ? err.message : "Failed to load book");
         setIsLoading(false);
@@ -984,9 +993,10 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     initBook();
 
     return () => {
-      isInitializedRef.current = false;
+      disposed = true;
+      void Promise.resolve(ownedDocument?.destroy?.()).catch(error => console.warn("Could not release book", error));
     };
-  }, [book?.filePath, libraryLoaded]);
+  }, [book?.filePath, libraryLoaded, loadAttempt]);
 
   useEffect(() => {
     return eventBus.on("sync:completed", () => {
@@ -1115,7 +1125,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
         return;
       }
 
-      isInitializedRef.current = false;
+      setLoadAttempt(attempt => attempt + 1);
       setBookDoc(null);
       setError(null);
       setIsLoading(true);
@@ -1766,8 +1776,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     void foliateRef.current?.setTTSHighlight(
       currentTTSSegment?.cfi || null,
       "rgba(96, 165, 250, 0.35)",
+      currentTTSSegment?.text,
     );
-  }, [bookId, currentTTSSegment?.cfi, ttsCurrentBookId, ttsPlayState, ttsSourceKind]);
+  }, [bookId, currentTTSSegment?.cfi, currentTTSSegment?.text, ttsCurrentBookId, ttsPlayState, ttsSourceKind]);
 
   useEffect(() => {
     if (ttsCurrentBookId !== bookId) return;
@@ -2037,9 +2048,11 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   ]);
 
   useEffect(() => {
+    // Storyteller owns the end callback through sentence and page transitions.
+    if (storyteller.isOpen) return;
     const shouldContinue = ttsContinuousRef.current && ttsSourceKind === "page";
     ttsSetOnEnd(shouldContinue ? handleTTSPageEnd : null);
-  }, [handleTTSPageEnd, ttsSetOnEnd, ttsSourceKind]);
+  }, [storyteller.isOpen, handleTTSPageEnd, ttsSetOnEnd, ttsSourceKind]);
 
   const handleTTSPrevChapter = useCallback(() => {
     const idx = getAdjacentTTSSectionIndex(
@@ -2439,7 +2452,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       if (offsetFromCurrent >= 0 && offsetFromCurrent < ttsSegments.length) {
         ttsJumpToChunk(offsetFromCurrent);
         if (segment.cfi) {
-          void foliateRef.current?.setTTSHighlight(segment.cfi);
+          void foliateRef.current?.setTTSHighlight(segment.cfi, undefined, segment.text);
         }
         return;
       }
@@ -2859,20 +2872,10 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                       type="button"
                       className="mt-2 rounded-lg bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/90"
                       onClick={() => {
-                        isInitializedRef.current = false;
-                        setError(null);
                         setBookDoc(null);
+                        setError(null);
                         setIsLoading(true);
-                        loadAndParseBook(book.filePath)
-                          .then(({ bookDoc, format }) => {
-                            setBookDoc(bookDoc);
-                            setBookFormat(format);
-                            isInitializedRef.current = true;
-                          })
-                          .catch((err) => {
-                            setError(err instanceof Error ? err.message : "Failed");
-                            setIsLoading(false);
-                          });
+                        setLoadAttempt(attempt => attempt + 1);
                       }}
                     >
                       {t("common.retry")}
@@ -2923,6 +2926,12 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
                 onTranslate={handleTranslate}
                 onAskAI={handleAskAI}
                 onSpeak={handleSpeakSelection}
+                onStorytell={() => {
+                  const { text, pdf, range } = selection;
+                  range?.startContainer.ownerDocument?.getSelection()?.removeAllRanges();
+                  setSelection(null);
+                  void storyteller.openStoryteller({ text, pdf });
+                }}
                 onClose={handleCloseSelection}
               />
             )}
@@ -2943,8 +2952,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
           {isFixedLayout && book?.filePath && bookFormat === "PDF" && <PdfTools key={bookId} tabId={tabId} selectionActions={pdfMarkRef} dismissSelection={() => setSelection(null)}
             viewer={foliateRef} bookId={bookId} path={book.filePath} page={currentPage} total={totalPages}
             zoom={fixedLayoutZoom} changeZoom={handleFixedLayoutZoomChange} spread={isDoublePage}
+            pauseAgent={storyteller.phase === "preparing" || storyteller.phase === "turning"}
             toggleOutline={handleToggleToc} toggleSearch={handleToggleSearch} />}
-          {bookFormat==="PDF" && <OcrQueue book={bookId} page={currentPage} total={totalPages} viewer={foliateRef} story={storyteller.isOpen}/>}
+          {bookFormat==="PDF" && <OcrQueue book={bookId} page={currentPage} total={totalPages} viewer={foliateRef} story={storyteller.isOpen} pauseWork={storyteller.phase === "preparing" || storyteller.phase === "turning"}/>}
           {/* Floating Toolbar — overlays content area */}
           <ReaderToolbar
             tabId={tabId}
@@ -2969,6 +2979,12 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
             isTTSActive={!storyteller.isOpen && (showTTS || ttsPlayState !== "stopped")}
             isStorytellerActive={storyteller.isOpen}
             isFixedLayout={isFixedLayout}
+            viewMode={viewSettings.viewMode ?? "paginated"}
+            onToggleViewMode={() =>
+              updateReadSettings({
+                viewMode: (viewSettings.viewMode ?? "paginated") === "scroll" ? "paginated" : "scroll",
+              })
+            }
             fixedLayoutZoom={fixedLayoutZoom}
             fixedLayoutZoomMin={FIXED_LAYOUT_ZOOM_MIN}
             fixedLayoutZoomMax={FIXED_LAYOUT_ZOOM_MAX}
@@ -3001,9 +3017,11 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
           <StorytellerOverlay
             visible={storyteller.isOpen}
             bookId={bookId}
+            chapterTitle={readerTab?.chapterTitle || ""}
             phase={storyteller.phase}
             pageLabel={storyteller.pageLabel}
             speechSegments={storyteller.speechSegments}
+            isGeneratingScript={storyteller.isGeneratingScript}
             currentChunkIndex={storyteller.currentChunkIndex}
             cliffhangerNote={storyteller.cliffhangerNote}
             promptPreview={storyteller.promptPreview}

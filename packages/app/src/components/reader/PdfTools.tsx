@@ -1,5 +1,5 @@
 import { useAppStore } from "@/stores/app-store";
-import { shortcutChord, shortcutOwner, usePdfShortcuts, type CommandId } from "@/lib/reader/pdf-shortcuts";
+import { createShortcutSequence, shortcutChord, usePdfShortcuts, type CommandId } from "@/lib/reader/pdf-shortcuts";
 import { toggleReaderBookmark } from "@/lib/reader/bookmark";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { createPortal } from "react-dom";
@@ -14,8 +14,11 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
 import { resolveDesktopDataPath } from "@/lib/storage/desktop-library-root";
 import { Button } from "@/components/ui/button";
-import { pdfTextSelection, type PdfTextSelection, editPdf, parsePageOrder, type MarkKind, type PdfMark } from "@/lib/reader/pdf-edits";
+import { Slider } from "@/components/ui/slider";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { newPdfMark, pdfTextSelection, type PdfTextSelection, editPdf, parsePageOrder, type MarkKind, type PdfMark } from "@/lib/reader/pdf-edits";
 import type { FoliateViewerHandle } from "./FoliateViewer";
+import { PdfMarkEditor } from "./PdfMarkEditor";
 import { PdfPageMarks } from "./PdfPageMarks";
 
 const tools = [
@@ -41,6 +44,7 @@ export function PdfTools({
   toggleOutline,
   toggleSearch,
   spread,
+  pauseAgent = false,
 }: {
   selectionActions: React.Ref<(kind: "highlight" | "underline" | "strike" | "note", selection: PdfTextSelection, color?: string) => void>;
   dismissSelection: () => void;
@@ -52,6 +56,7 @@ export function PdfTools({
   toggleOutline: () => void;
   toggleSearch: () => void;
   spread: boolean;
+  pauseAgent?: boolean;
   total: number;
   zoom: number;
   changeZoom: (zoom: number) => void;
@@ -72,6 +77,10 @@ export function PdfTools({
     redo = useRef<PdfMark[][]>([]);
   const [open, setOpen] = useState(false),
     [tool, setTool] = useState<MarkKind | null>(null);
+  const [dragPage, setDragPage] = useState<number | null>(null);
+  useEffect(() => {
+    setDragPage(null);
+  }, [page]);
   const [query, setQuery] = useState("");
   const [pinned, setPinned] = useState<string[]>(() => {
     try {
@@ -88,6 +97,12 @@ export function PdfTools({
   }
   const [color, setColor] = useState("#edaf31"),
     [selected, setSelected] = useState("");
+  const [editing, setEditing] = useState("");
+  const defaultAuthor = () => localStorage.getItem("pdf-mark-author") || label("本地读者", "Reader");
+  const editMark = useCallback((mark: PdfMark) => {
+    setSelected(mark.id);
+    setEditing(mark.id);
+  }, []);
   const [entry, setEntry] = useState(String(page)),
     [order, setOrder] = useState(""),
     [rotation, setRotation] = useState(0);
@@ -182,6 +197,7 @@ export function PdfTools({
   useEffect(() => {
     const wheel = (event: WheelEvent) => {
       if (
+        (event.target as Element)?.closest?.("[data-subtitle-card], [role=dialog], [role=menu]") ||
         !event.ctrlKey ||
         !event.deltaY ||
         !dock.current?.lastElementChild?.getClientRects().length
@@ -201,26 +217,38 @@ export function PdfTools({
       runtime.current.zoom = next;
       runtime.current.changeZoom(next);
     };
+    const sequence = createShortcutSequence(id => {
+      if (dock.current?.lastElementChild?.getClientRects().length && !document.querySelector('[role="dialog"],[role="menu"]')) {
+        dispatchShortcut.current(id);
+      }
+    });
     const keyboard = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || document.querySelector('[role="dialog"],[role="menu"]') ||
           !dock.current?.lastElementChild?.getClientRects().length ||
-          (e.target as HTMLElement)?.closest?.("input,textarea,select,[contenteditable=true],[role=textbox]")) return;
-      if (e.key === "Escape") {setTool(null); setOpen(false); return;}
-      const command = shortcutOwner(shortcutChord(e), usePdfShortcuts.getState().overrides);
-      if (!command || ((e.key === " " || e.key === "Enter") && (e.target as HTMLElement)?.closest?.("button,a"))) return;
+          (e.target as HTMLElement)?.closest?.("input,textarea,select,[contenteditable=true],[role=textbox]")) { sequence.cancel(); return; }
+      if (e.key === "Escape") {sequence.cancel(); setTool(null); setOpen(false); return;}
+      if ((e.key === " " || e.key === "Enter") && (e.target as HTMLElement)?.closest?.("button,a")) { sequence.cancel(); return; }
+      if (!sequence.press(shortcutChord(e), usePdfShortcuts.getState().overrides, e.repeat)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      dispatchShortcut.current(command[0]);
+
     };
     const documents = [document, ...docs.map((item) => item.doc)];
     for (const d of documents) {
       d.addEventListener("wheel", wheel, { passive: false, capture: true });
       d.addEventListener("keydown", keyboard, true);
+      d.addEventListener("focusin", sequence.cancel, true);
+      d.addEventListener("pointerdown", sequence.cancel, true);
+      d.defaultView?.addEventListener("blur", sequence.cancel);
     }
     return () => {
       for (const d of documents) {
         d.removeEventListener("wheel", wheel, true);
+        sequence.cancel();
         d.removeEventListener("keydown", keyboard, true);
+        d.removeEventListener("focusin", sequence.cancel, true);
+        d.removeEventListener("pointerdown", sequence.cancel, true);
+        d.defaultView?.removeEventListener("blur", sequence.cancel);
       }
     };
   }, [docs]);
@@ -244,7 +272,7 @@ export function PdfTools({
       [Math.max(...boxes.map(b => b[2])), Math.max(...boxes.map(b => b[3]))],
     ];
     const id = crypto.randomUUID();
-    commit([...marks, { id, kind, page, color: shade, points, text, boxes: kind === "note" ? undefined : boxes }]);
+    commit([...marks, newPdfMark({ id, kind, page, color: shade, points, text, boxes: kind === "note" ? undefined : boxes }, defaultAuthor())]);
     setSelected(id);
     if (kind === "note") setOpen(true);
     for (const {doc} of docs) doc.getSelection()?.removeAllRanges();
@@ -373,6 +401,15 @@ export function PdfTools({
             <DropdownMenuItem onSelect={() => changeZoom(1)}>{label("实际大小", "Actual size")}</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>, document.body)}
+      {chosen && editing === chosen.id && <PdfMarkEditor key={chosen.id} mark={chosen}
+        kindName={label(...(tools.find(t => t[0] === chosen.kind)!.slice(1) as [string, string]))}
+        label={label} close={() => setEditing("")} save={({ text, author, color }) => {
+          if (author !== chosen.author || text !== chosen.text || color !== chosen.color) {
+            commit(marks.map(m => m.id === chosen.id ? { ...m, text, author, color, modifiedAt: Date.now() } : m));
+            if (author) localStorage.setItem("pdf-mark-author", author);
+          }
+          setEditing("");
+        }} />}
       {docs.map((item) => (
         <PdfPageMarks
           book={bookId}
@@ -381,8 +418,9 @@ export function PdfTools({
           tool={open ? tool : null}
           color={color}
           marks={marks}
+          edit={editMark}
           add={(mark) => {
-            commit([...marks, mark]);
+            commit([...marks, newPdfMark(mark, defaultAuthor())]);
             setSelected(mark.id);
             if (mark.kind === "note") setTool(null);
           }}
@@ -560,7 +598,7 @@ export function PdfTools({
                   onBlur={(e) => {
                     const text = e.target.value;
                     if (text !== chosen.text)
-                      commit(marks.map((m) => (m.id === chosen.id ? { ...m, text } : m)));
+                      commit(marks.map((m) => (m.id === chosen.id ? { ...m, text, modifiedAt: Date.now() } : m)));
                   }}
                 />
                 {action(label("删除这条批注", "Delete annotation"), () => {
@@ -650,7 +688,8 @@ export function PdfTools({
                 }
               }}
             />
-            <span className="tabular-nums">/ {total || "—"}</span><ReferenceCard book={bookId} page={page}/><ReaderAgent active={active} book={bookId} page={page} viewer={viewer}/>
+            <span className="tabular-nums">/ {total || "—"}</span>
+            <ReferenceCard book={bookId} page={page} />
             <button
               disabled={page >= total}
               aria-label={label("下一个物理页", "Next PDF page")}
@@ -658,20 +697,28 @@ export function PdfTools({
             >
               <ChevronRight size={15} />
             </button>
-            <button
-              className="rounded px-1"
-              title={label("PDF 工具", "PDF tools")}
-              aria-label={label("PDF 工具", "PDF tools")}
-              aria-expanded={open}
-              onClick={() => {
-                setOpen(!open);
-                setTool(null);
-              }}
-            >
-              <PencilRuler size={16} />
-            </button>
           </div>
-          <div className="flex items-center gap-2">
+          {total > 1 && (
+            <div className="mx-2 hidden sm:flex items-center gap-2">
+              <Slider
+                aria-label={label("总体阅读进度", "Overall reading progress")}
+                className="w-[clamp(96px,22vw,280px)] cursor-pointer"
+                min={1}
+                max={total}
+                step={1}
+                value={[Math.min(total, Math.max(1, dragPage ?? page))]}
+                onValueChange={([value]) => setDragPage(value)}
+                onValueCommit={([value]) => {
+                  setDragPage(null);
+                  if (value !== page) go(value);
+                }}
+              />
+              <span className="w-10 text-right text-[11px] tabular-nums text-muted-foreground">
+                {Math.round((Math.min(total, Math.max(1, dragPage ?? page)) / total) * 100)}%
+              </span>
+            </div>
+          )}
+          <div className="flex shrink-0 items-center gap-1.5">
             {pinned
               .map((id) => commands.find((c) => c.id === id))
               .map(
@@ -682,8 +729,28 @@ export function PdfTools({
                     </button>
                   ),
               )}
+            <ReaderAgent active={active} paused={pauseAgent} book={bookId} page={page} viewer={viewer} />
+            <TooltipProvider delayDuration={200}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    aria-label={label("PDF 工具", "PDF tools")}
+                    aria-expanded={open}
+                    onClick={() => {
+                      setOpen(!open);
+                      setTool(null);
+                    }}
+                  >
+                    <PencilRuler size={16} />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="top">{label("PDF 工具", "PDF tools")}</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
             <button
-              className="tabular-nums"
+              className="tabular-nums pl-1"
               aria-label={label("恢复实际大小", "Reset to actual size")}
               title="Ctrl+0"
               onClick={() => changeZoom(1)}

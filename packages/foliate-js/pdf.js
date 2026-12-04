@@ -205,16 +205,25 @@ const getSelectedText = (selection, container) => {
 // Keep selectable text, links and reading highlights in page coordinates. Only the
 // raster needs another PDF.js render when the gesture settles.
 const pageRenderers = new WeakMap();
-function render(page, doc, scale) {
+const visualOps = new Set(Object.entries(pdfjsLib.OPS)
+  .filter(([name]) => /^(paint.*(?:Image|XObject)|stroke$|closeStroke$|fill$|eoFill$|.*[Ff]illStroke$|shadingFill$|beginAnnotation$)/.test(name))
+  .map(([, value]) => value));
+
+function render(page, doc, scale, retain, release) {
   if (!doc?.defaultView || !Number.isFinite(scale) || scale <= 0) return;
   let state = pageRenderers.get(doc);
   if (!state) {
     state = { scale: 0, timer: 0, task: null, generation: 0 };
     pageRenderers.set(doc, state);
+    retain?.();
     doc.defaultView.addEventListener("pagehide", () => {
       state.generation++;
       clearTimeout(state.timer);
       state.task?.cancel();
+      const visibleCanvas = doc.querySelector("#canvas canvas");
+      if (visibleCanvas) visibleCanvas.width = visibleCanvas.height = 0;
+      if (release) release();
+      else page.cleanup();
     }, { once: true });
     void renderLayers(page, doc).catch(error => {
       if (doc.defaultView) console.error("PDF layers", error);
@@ -243,13 +252,18 @@ function render(page, doc, scale) {
     state.task = task;
     try {
       await task.promise;
-      if (generation === state.generation && doc.defaultView) container.replaceChildren(doc.adoptNode(canvas));
+      if (generation === state.generation && doc.defaultView) {
+        const previous = container.firstElementChild;
+        container.replaceChildren(doc.adoptNode(canvas));
+        if (previous) previous.width = previous.height = 0;
+      }
     } catch (error) {
       if (error?.name !== "RenderingCancelledException") {
         state.scale = 0;
         console.error("PDF raster", error);
       }
     } finally {
+      if (!canvas.isConnected) canvas.width = canvas.height = 0;
       if (state.task === task) state.task = null;
     }
   };
@@ -507,8 +521,7 @@ const renderLayers = async (page, doc) => {
 /**
  * Render a single PDF page and return src/onZoom for the fixed-layout renderer.
  */
-const renderPage = async (page) => {
-  const viewport = page.getViewport({ scale: 1 });
+const createPageShell = (viewport) => {
 
   const data = `<!DOCTYPE html>
 <html lang="en">
@@ -538,8 +551,7 @@ ${ANNOTATION_LAYER_CSS}
 </html>`;
 
   const src = URL.createObjectURL(new Blob([data], { type: "text/html" }));
-  const onZoom = ({ doc, scale }) => render(page, doc, scale);
-  return { src, data, onZoom };
+  return { src, data };
 };
 
 /**
@@ -551,8 +563,13 @@ const renderPageAsBlob = async (page) => {
   canvas.width = viewport.width;
   canvas.height = viewport.height;
   const canvasContext = canvas.getContext("2d");
-  await page.render({ canvasContext, viewport }).promise;
-  return new Promise((resolve) => canvas.toBlob(resolve));
+  try {
+    await page.render({ canvasContext, viewport }).promise;
+    return await new Promise((resolve) => canvas.toBlob(resolve));
+  } finally {
+    canvas.width = canvas.height = 0;
+    page.cleanup();
+  }
 };
 
 const CJK_CHAR = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/u;
@@ -582,16 +599,33 @@ const joinPDFLine = (items) => {
   return line.replace(/\s+/g, " ").trim();
 };
 
-const extractPageText = async (page) => {
+const extractPageText = async (page, marginLines) => {
   const textContent = await page.getTextContent();
   const lines = [];
   let currentLine = [];
   let currentY = null;
   const yTolerance = 2.5;
+  const tallest = marginLines ? textContent.items.reduce((max, item) => Math.max(max, item.height || 0), 0) : 0;
 
   const flushLine = () => {
     const line = joinPDFLine(currentLine);
-    if (line) lines.push(line);
+    if (line) {
+      lines.push(line);
+      const [, bottom, , top] = page.view;
+      if (marginLines && currentY != null && line.length <= 72 && !/[。！？.!?]$/u.test(line) &&
+          currentLine.every(item => item.height <= tallest * 0.8) &&
+          (currentY > top - (top - bottom) * 0.055 || currentY < bottom + (top - bottom) * 0.04)) {
+        if (page.rotate === 0) {
+          const [left, , right] = page.view;
+          const start = Math.min(...currentLine.map(item => item.transform[4]));
+          const end = Math.max(...currentLine.map(item => item.transform[4] + item.width));
+          const height = Math.max(...currentLine.map(item => item.height));
+          marginLines.push({ text: line, x: (start - left - 2) / (right - left),
+            y: (top - currentY - height - 2) / (top - bottom),
+            w: (end - start + 4) / (right - left), h: (height + 5) / (top - bottom) });
+        }
+      }
+    }
     currentLine = [];
     currentY = null;
   };
@@ -615,10 +649,12 @@ const extractPageText = async (page) => {
 };
 
 const createPageTextDocument = async (page, pageNumber) => {
-  const text = await extractPageText(page);
+  const marginLines = [];
+  const text = await extractPageText(page, marginLines);
   const doc = document.implementation.createHTMLDocument(`Page ${pageNumber}`);
   doc.documentElement.lang = "und";
   doc.body.textContent = text;
+  if (marginLines.length) doc.body.dataset.marginLines = JSON.stringify(marginLines);
   return doc;
 };
 
@@ -747,104 +783,175 @@ async function _buildPDFBook(pdf, fileName) {
   }
 
   // Sections - one per page
-  const cache = new Map();
+  // Every PDF iframe loads the same HTML scaffold. Its content and natural
+  // dimensions come from its own PDF page after the iframe loads.
+  let pageShell;
   const textDocumentCache = new Map();
-  const visualOps = new Set(Object.entries(pdfjsLib.OPS)
-    .filter(([name]) => /^(paint.*(?:Image|XObject)|stroke$|closeStroke$|fill$|eoFill$|.*[Ff]illStroke$|shadingFill$|beginAnnotation$)/.test(name))
-    .map(([, value]) => value));
+  const maxTextDocuments = 12;
+  const mountedPages = new Map();
+  const retainPage = (index) => mountedPages.set(index, (mountedPages.get(index) ?? 0) + 1);
+  const releasePage = (index, page) => {
+    const next = (mountedPages.get(index) ?? 0) - 1;
+    if (next > 0) mountedPages.set(index, next);
+    else {
+      mountedPages.delete(index);
+      page?.cleanup?.();
+    }
+  };
+  const cleanupPageIfIdle = (index, page) => {
+    if (!mountedPages.has(index)) page?.cleanup?.();
+  };
+  const raceAbort = (promise, signal) => {
+    if (!signal) return promise;
+    signal.throwIfAborted();
+    return new Promise((resolve, reject) => {
+      const onAbort = () =>
+        reject(signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(value);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
+  };
   book.sections = Array.from({ length: numPages }, (_, i) => ({
     id: i,
     referenceImage: async (quote) => {
       const page = await pdf.getPage(i+1);
-      const items = (await page.getTextContent()).items.filter(item => item.str?.trim());
-      const normalize = text => text.replace(/\s/g,"").toLowerCase();
-      const needle = normalize(quote).slice(0,32);
-      if (needle.length < 3) return;
-      const strings = items.map(item=>normalize(item.str));
-      let offset = strings.join("").indexOf(needle);
-      if (offset < 0) return;
-      let idx = 0;
-      while (idx < items.length && offset >= strings[idx].length) offset -= strings[idx++].length;
-      const item = items[idx]; if(!item) return;
-      const unit = page.getViewport({scale:1});
-      const viewport = page.getViewport({scale:720/unit.width});
-      const [x,y] = viewport.convertToViewportPoint(item.transform[4],item.transform[5]);
-      const height=Math.min(185,Math.ceil(viewport.height)), top=Math.max(0,Math.min(viewport.height-height,y-height/2));
-      const canvas=document.createElement("canvas");canvas.width=720;canvas.height=height;
-      const ctx=canvas.getContext("2d");
+      const canvas=document.createElement("canvas");
       try {
+        const items = (await page.getTextContent()).items.filter(item => item.str?.trim());
+        const normalize = text => text.replace(/\s/g,"").toLowerCase();
+        const needle = normalize(quote).slice(0,32);
+        if (needle.length < 3) return;
+        const strings = items.map(item=>normalize(item.str));
+        let offset = strings.join("").indexOf(needle);
+        if (offset < 0) return;
+        let idx = 0;
+        while (idx < items.length && offset >= strings[idx].length) offset -= strings[idx++].length;
+        const item = items[idx]; if(!item) return;
+        const unit = page.getViewport({scale:1});
+        const viewport = page.getViewport({scale:720/unit.width});
+        const [x,y] = viewport.convertToViewportPoint(item.transform[4],item.transform[5]);
+        const height=Math.min(185,Math.ceil(viewport.height)), top=Math.max(0,Math.min(viewport.height-height,y-height/2));
+        canvas.width=720;canvas.height=height;
+        const ctx=canvas.getContext("2d");
         await page.render({canvasContext:ctx,viewport,transform:[1,0,0,1,0,-top]}).promise;
         const lineHeight=Math.max(8,item.height*viewport.scale),w=Math.max(10,Math.min(715-x,item.width*viewport.scale));
         ctx.strokeStyle="#ad5820";ctx.lineWidth=2;ctx.beginPath();
         ctx.ellipse(x+w/2,y-top-lineHeight*.36,w/2+3,lineHeight*.72,0,0,2*Math.PI);ctx.stroke();
         return canvas.toDataURL("image/jpeg",.76);
-      } finally {canvas.width=0;canvas.height=0;}
+      } finally {canvas.width=0;canvas.height=0;cleanupPageIfIdle(i, page);}
     },
-    hasStoryVisuals: async () => {
-      const page = await pdf.getPage(i + 1);
-      const { fnArray } = await page.getOperatorList();
-      return fnArray.some(op => visualOps.has(op));
+    hasStoryVisuals: async (signal) => {
+      signal?.throwIfAborted();
+      const page = await raceAbort(pdf.getPage(i + 1), signal);
+      try {
+        const { fnArray } = await raceAbort(page.getOperatorList(), signal);
+        return fnArray.some(op => visualOps.has(op));
+      } finally { cleanupPageIfIdle(i, page); }
     },
-    renderStoryImage: async (quality, includeDetails = false) => {
-      const page = await pdf.getPage(i + 1);
+    renderStoryImage: async (quality, includeDetails = false, signal, ocrOnly = false, fastOverview = false, margins = []) => {
+      signal?.throwIfAborted();
+      const page = await raceAbort(pdf.getPage(i + 1), signal);
+      const draw = async (params) => {
+        signal?.throwIfAborted();
+        const task = page.render(params);
+        const cancel = () => task.cancel();
+        signal?.addEventListener("abort", cancel, { once: true });
+        try { await task.promise; signal?.throwIfAborted(); }
+        finally { signal?.removeEventListener("abort", cancel); }
+      };
       const original = page.getViewport({ scale: 1 });
-      const [edge, jpeg] = { low: [1120, 0.72], medium: [1440, 0.8], high: [1920, 0.9] }[quality];
+      const [edge, jpeg] = {
+        low: [fastOverview ? 768 : 1120, 0.72],
+        medium: [fastOverview ? 896 : 1440, 0.8],
+        high: [1920, 0.9],
+      }[quality];
       const longest = Math.max(original.width, original.height);
-      const viewport = page.getViewport({ scale: Math.max(edge, 1440) / longest });
+      const viewport = page.getViewport({ scale: (ocrOnly ? Math.max(edge, 1440) : edge) / longest });
       const canvas = document.createElement("canvas");
       canvas.width = Math.ceil(viewport.width);
       canvas.height = Math.ceil(viewport.height);
-      try {
-        await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
-        const ocrUrl = canvas.toDataURL("image/jpeg", 0.78);
-        const preview = document.createElement("canvas");
-        preview.width = Math.ceil(original.width * edge / longest);
-        preview.height = Math.ceil(original.height * edge / longest);
-        preview.getContext("2d").drawImage(canvas, 0, 0, preview.width, preview.height);
-        try {
-          const overview = labelScanParagraphs(preview, jpeg);
-          const details = [];
-          if (includeDetails && (overview.smallPrint || longest > 1200)) {
-            // Render again from the PDF so enlarging a region recovers source detail.
-            // Adjacent tiles overlap, keeping labels and text on boundaries legible.
-            const full = page.getViewport({ scale: Math.max(2, edge * 1.8 / longest) });
-            const tile = document.createElement("canvas");
-            const side = 1344;
-            try {
-              for (let y = 0; y < full.height; y += side - 48) {
-                for (let x = 0; x < full.width; x += side - 48) {
-                  tile.width = Math.min(side, Math.ceil(full.width - x));
-                  tile.height = Math.min(side, Math.ceil(full.height - y));
-                  await page.render({ canvasContext: tile.getContext("2d"), viewport: full,
-                    transform: [1, 0, 0, 1, -x, -y] }).promise;
-                  details.push(tile.toDataURL("image/jpeg", Math.max(jpeg, 0.8)));
-                  if (x + side >= full.width) break;
-                }
-                if (y + side >= full.height) break;
-              }
-            } finally { tile.width = tile.height = 0; }
-          }
-          return { ...overview, ocrUrl, details };
+      const maskMargins = (target, size, offsetX = 0, offsetY = 0, rows = margins) => {
+        if (!rows.length) return;
+        const ctx = target.getContext("2d");
+        ctx.fillStyle = "white";
+        for (const row of rows) {
+          ctx.fillRect(row.x * size.width - offsetX, row.y * size.height - offsetY,
+            row.w * size.width, row.h * size.height);
         }
-        finally { preview.width = preview.height = 0; }
+      };
+      try {
+        await draw({ canvasContext: canvas.getContext("2d"), viewport });
+        if (ocrOnly) {
+          const ocrUrl = canvas.toDataURL("image/jpeg", 0.78);
+          return { ocrUrl, url: ocrUrl, details: [], regions: [] };
+        }
+        maskMargins(canvas, viewport);
+        const overview = labelScanParagraphs(canvas, jpeg, fastOverview);
+        const details = [];
+        if (includeDetails && (!fastOverview || quality === "high") && (overview.smallPrint || longest > 1200)) {
+          // Render again from the PDF so enlarging a region recovers source detail.
+          // Adjacent tiles overlap, keeping labels and text on boundaries legible.
+          const full = page.getViewport({ scale: Math.min(4096 / longest, Math.max(2, edge * 1.8 / longest)) });
+          const tile = document.createElement("canvas");
+          const side = 1344;
+          try {
+            for (let y = 0; y < full.height; y += side - 48) {
+              for (let x = 0; x < full.width; x += side - 48) {
+                tile.width = Math.min(side, Math.ceil(full.width - x));
+                tile.height = Math.min(side, Math.ceil(full.height - y));
+                await draw({ canvasContext: tile.getContext("2d"), viewport: full,
+                  transform: [1, 0, 0, 1, -x, -y] });
+                maskMargins(tile, full, x, y, [...margins, ...overview.scanMargins]);
+                details.push(tile.toDataURL("image/jpeg", Math.max(jpeg, 0.8)));
+                if (x + side >= full.width) break;
+              }
+              if (y + side >= full.height) break;
+            }
+          } finally { tile.width = tile.height = 0; }
+        }
+        return { ...overview, details };
       } finally {
         canvas.width = canvas.height = 0;
+        cleanupPageIfIdle(i, page);
       }
     },
     load: async () => {
-      const cached = cache.get(i);
-      if (cached) return cached;
-      const result = await renderPage(await pdf.getPage(i + 1));
-      cache.set(i, result);
-      return result;
+      const page = await pdf.getPage(i + 1);
+      const natural = page.getViewport({ scale: 1 });
+      pageShell ??= createPageShell(viewport);
+      return {
+        ...pageShell,
+        viewport: { width: natural.width, height: natural.height },
+        onZoom: ({ doc, scale }) => render(page, doc, scale, () => retainPage(i), () => releasePage(i, page)),
+      };
     },
     createDocument: async () => {
-      const cached = textDocumentCache.get(i);
-      if (cached) return cached.cloneNode(true);
-
-      const doc = await createPageTextDocument(await pdf.getPage(i + 1), i + 1);
-      textDocumentCache.set(i, doc);
-      return doc.cloneNode(true);
+      let pending = textDocumentCache.get(i);
+      if (pending) textDocumentCache.delete(i);
+      else pending = pdf.getPage(i + 1).then(async (page) => {
+        try {
+          return await createPageTextDocument(page, i + 1);
+        } finally {
+          cleanupPageIfIdle(i, page);
+        }
+      });
+      textDocumentCache.set(i, pending);
+      if (textDocumentCache.size > maxTextDocuments) textDocumentCache.delete(textDocumentCache.keys().next().value);
+      try {
+        return (await pending).cloneNode(true);
+      } catch (error) {
+        if (textDocumentCache.get(i) === pending) textDocumentCache.delete(i);
+        throw error;
+      }
     },
     size: 1000,
   }));
@@ -886,7 +993,12 @@ async function _buildPDFBook(pdf, fileName) {
   };
   book.getTOCFragment = (doc) => doc.documentElement;
   book.getCover = async () => renderPageAsBlob(await pdf.getPage(1));
-  book.destroy = () => pdf.destroy();
+  book.destroy = () => {
+    if (pageShell) URL.revokeObjectURL(pageShell.src);
+    pageShell = undefined;
+    textDocumentCache.clear();
+    return pdf.destroy();
+  };
 
   return book;
 }

@@ -19,7 +19,7 @@ test("renders real vision OCR on an image-only PDF with the public network block
       }));
     });
     await page.goto("/");
-    await page.getByRole("button", { name: "Import PDF", exact: true }).click();
+    await page.getByRole("button", { name: "Import Books", exact: true }).click();
     await expect.poll(() => fixture.books().length).toBe(1);
     const name = String(fixture.books()[0].title);
     await page.getByText(name, { exact: true }).filter({ visible: true }).first().click();

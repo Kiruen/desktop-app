@@ -1,7 +1,7 @@
 import {useOcrJobs,ocrKey} from "@/lib/reader/page-ocr";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { MarkKind, Point, PdfMark } from "@/lib/reader/pdf-edits";
+import { hitsPdfMark, type MarkKind, type Point, type PdfMark } from "@/lib/reader/pdf-edits";
 
 export function PdfPageMarks({
   book,doc,
@@ -10,6 +10,7 @@ export function PdfPageMarks({
   color,
   marks,
   add,
+  edit,
 }: {
   book:string;doc: Document;
   index: number;
@@ -17,6 +18,7 @@ export function PdfPageMarks({
   color: string;
   marks: PdfMark[];
   add: (mark: PdfMark) => void;
+  edit: (mark: PdfMark) => void;
 }) {
   const lines=useOcrJobs(s=>s.jobs[ocrKey(book,index+1)]?.lines);
   const canvas = doc.querySelector("#canvas");
@@ -35,6 +37,30 @@ export function PdfPageMarks({
       doc.removeEventListener("scroll", update, true);
     };
   }, [canvas, doc]);
+  const deferred = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(deferred.current), [doc, index, tool]);
+  const hit = (clientX: number, clientY: number) => {
+    const rect = canvas?.getBoundingClientRect();
+    if (!rect?.width || !rect.height) return;
+    for (let i = marks.length - 1; i >= 0; i--) {
+      const mark = marks[i];
+      if (mark.page === index && hitsPdfMark(mark, clientX - rect.left, clientY - rect.top, rect.width, rect.height)) return mark;
+    }
+  };
+  useEffect(() => {
+    const openMark = (event: MouseEvent) => {
+      if (event.button !== 0) return;
+      const mark = hit(event.clientX, event.clientY);
+      if (!mark) return;
+      clearTimeout(deferred.current);
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      doc.getSelection()?.removeAllRanges();
+      edit(mark);
+    };
+    doc.addEventListener("dblclick", openMark, true);
+    return () => doc.removeEventListener("dblclick", openMark, true);
+  }, [doc, index, canvas, marks, edit]);
   if (!bounds?.width || !canvas) return null;
   const clamp = (n: number) => Math.max(0, Math.min(1, n));
   const point = (event: React.PointerEvent): Point => {
@@ -111,6 +137,7 @@ export function PdfPageMarks({
       }}
       onPointerDown={(e) => {
         if (!tool || !e.isPrimary || e.button !== 0) return;
+        clearTimeout(deferred.current);
         e.stopPropagation();
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -145,10 +172,13 @@ export function PdfPageMarks({
           m.points.length <= 2
         )
           return;
-        add({
+        const result: PdfMark = {
           ...m,
           points: m.kind === "note" ? [start] : m.kind === "ink" ? [...m.points, p] : [start, p],
-        });
+        };
+        if (m.kind === "note" && Math.abs(start[0]-p[0]) + Math.abs(start[1]-p[1]) < .003 && hit(e.clientX, e.clientY)) {
+          deferred.current = setTimeout(() => add(result), 500);
+        } else add(result);
       }}
       onLostPointerCapture={() => {draft.current=null;setPreview(null);}}
       onPointerCancel={() => {

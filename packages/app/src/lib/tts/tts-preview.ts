@@ -16,6 +16,7 @@ const openAICompatiblePreviewPlayer = new OpenAICompatibleTTSPlayer();
 export interface TTSPreviewCallbacks {
   onStateChange?: (state: "playing" | "paused" | "stopped") => void;
   onEnd?: () => void;
+  onError?: (error: unknown) => void;
 }
 
 function stopPlayer(player: { stop: () => void }) {
@@ -52,12 +53,14 @@ export async function previewTTSConfig(
             : systemPreviewPlayer;
   player.onStateChange = undefined;
   player.onEnd = undefined;
+  if ("onError" in player) player.onError = callbacks.onError;
   try {
     const preview = Promise.resolve(player.speak(text, config));
     player.onStateChange = callbacks.onStateChange;
     player.onEnd = callbacks.onEnd;
     await preview;
   } catch (error) {
+    callbacks.onError?.(error);
     console.error("[TTSPreview] Preview failed", error);
     callbacks.onStateChange?.("stopped");
   }

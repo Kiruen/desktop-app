@@ -194,6 +194,41 @@ describe("EdgeTTSPlayer — per-run runId isolation (#372 reentrancy slice)", ()
 describe("system voice navigation", () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+  it("reports a failed sentence even when more page text remains", () => {
+    vi.useFakeTimers();
+    const queue: SpeechSynthesisUtterance[] = [];
+    const synth = {speaking:true, getVoices:()=>[], cancel:vi.fn(), speak:(u:SpeechSynthesisUtterance)=>queue.push(u)};
+    vi.stubGlobal("window", {speechSynthesis:synth});
+    vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(readonly text:string) {} });
+    const player = new BrowserTTSPlayer();
+    player.onError = vi.fn();
+    player.onEnd = vi.fn();
+    player.speak(["错误句。","后面还有一句。"],cfg);
+    queue[0].onerror?.({error:"synthesis-failed"} as SpeechSynthesisErrorEvent);
+    expect(queue).toHaveLength(1);
+    expect(player.onError).toHaveBeenCalledOnce();
+    expect(player.onEnd).not.toHaveBeenCalled();
+    player.stop();
+  });
+
+  it("finishes once when native playback ends without an onend event", () => {
+    vi.useFakeTimers();
+    const queue: SpeechSynthesisUtterance[] = [];
+    const synth = {speaking:true, pending:false, getVoices:()=>[], cancel:vi.fn(), speak:(u:SpeechSynthesisUtterance)=>queue.push(u)};
+    vi.stubGlobal("window", {speechSynthesis:synth});
+    vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(readonly text:string) {} });
+    const player = new BrowserTTSPlayer();
+    player.onEnd = vi.fn();
+    player.speak("结束。",cfg);
+    queue[0].onstart?.(new Event("start") as SpeechSynthesisEvent);
+    synth.speaking = false;
+    vi.advanceTimersByTime(2400);
+    expect(player.onEnd).toHaveBeenCalledOnce();
+    queue[0].onend?.(new Event("end") as SpeechSynthesisEvent);
+    expect(player.onEnd).toHaveBeenCalledOnce();
+    player.stop();
+  });
+
   it("restarts the current utterance after a long pause", () => {
     vi.useFakeTimers();
     const queue: SpeechSynthesisUtterance[]=[];
