@@ -11,6 +11,11 @@ export function PdfPageMarks({
   marks,
   add,
   edit,
+  selected,
+  select,
+  remove,
+  describe,
+  label,
 }: {
   book:string;doc: Document;
   index: number;
@@ -19,11 +24,18 @@ export function PdfPageMarks({
   marks: PdfMark[];
   add: (mark: PdfMark) => void;
   edit: (mark: PdfMark) => void;
+  selected: string;
+  select: (id: string) => void;
+  remove: (id: string) => void;
+  describe: (mark: PdfMark) => string;
+  label: (zh: string, en: string) => string;
 }) {
   const lines=useOcrJobs(s=>s.jobs[ocrKey(book,index+1)]?.lines);
   const canvas = doc.querySelector("#canvas");
   const [bounds, setBounds] = useState(() => canvas?.getBoundingClientRect());
   const [preview, setPreview] = useState<PdfMark | null>(null);
+  const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [anchor, setAnchor] = useState<{ id: string; x: number; y: number } | null>(null);
   const draft = useRef<PdfMark | null>(null);
   useEffect(() => {
     if (!canvas) return;
@@ -49,18 +61,48 @@ export function PdfPageMarks({
   };
   useEffect(() => {
     const openMark = (event: MouseEvent) => {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || (event.target as Element)?.closest?.("[data-pdf-mark-actions]")) return;
       const mark = hit(event.clientX, event.clientY);
       if (!mark) return;
       clearTimeout(deferred.current);
+      setAnchor(null);
+      setHover(null);
       event.preventDefault();
       event.stopImmediatePropagation();
       doc.getSelection()?.removeAllRanges();
       edit(mark);
     };
+    const move = (event: PointerEvent) => {
+      const mark = tool ? undefined : hit(event.clientX, event.clientY);
+      setHover(previous => previous?.id === mark?.id ? previous : mark
+        ? { id: mark.id, x: event.clientX, y: event.clientY } : null);
+    };
+    const leave = () => setHover(null);
+    const scroll = () => {
+      leave();
+      setAnchor(null);
+    };
+    const click = (event: MouseEvent) => {
+      if (tool || event.button !== 0 || (event.target as Element)?.closest?.("[data-pdf-mark-actions]")) return;
+      if (doc.getSelection()?.toString().trim()) return;
+      const mark = hit(event.clientX, event.clientY);
+      select(mark?.id ?? "");
+      setAnchor(mark ? { id: mark.id, x: event.clientX, y: event.clientY } : null);
+      if (mark) event.stopImmediatePropagation();
+    };
     doc.addEventListener("dblclick", openMark, true);
-    return () => doc.removeEventListener("dblclick", openMark, true);
-  }, [doc, index, canvas, marks, edit]);
+    doc.addEventListener("click", click, true);
+    doc.addEventListener("pointermove", move, true);
+    doc.documentElement.addEventListener("pointerleave", leave);
+    doc.addEventListener("scroll", scroll, true);
+    return () => {
+      doc.removeEventListener("dblclick", openMark, true);
+      doc.removeEventListener("click", click, true);
+      doc.removeEventListener("pointermove", move, true);
+      doc.documentElement.removeEventListener("pointerleave", leave);
+      doc.removeEventListener("scroll", scroll, true);
+    };
+  }, [doc, index, canvas, marks, edit, select, tool]);
   if (!bounds?.width || !canvas) return null;
   const clamp = (n: number) => Math.max(0, Math.min(1, n));
   const point = (event: React.PointerEvent): Point => {
@@ -119,7 +161,23 @@ export function PdfPageMarks({
       <line key={m.id} x1={x} x2={x + w} y1={line} y2={line} stroke={m.color} strokeWidth="2" />
     );
   };
-  return createPortal(
+  const hovered = !tool && marks.find(m => m.id === hover?.id);
+  const chosen = !tool && marks.find(m => m.page === index && m.id === selected);
+  const actions = chosen && anchor?.id === chosen.id;
+  const popupStyle = (position: { x: number; y: number }) => {
+    const width = doc.documentElement.clientWidth;
+    return {
+      position: "fixed" as const, zIndex: 10,
+      left: Math.min(position.x + 12, Math.max(8, width - 256)),
+      top: position.y > doc.documentElement.clientHeight - 145 ? undefined : position.y + 14,
+      bottom: position.y > doc.documentElement.clientHeight - 145 ? doc.documentElement.clientHeight - position.y + 10 : undefined,
+      maxWidth: "min(240px, calc(100vw - 16px))", padding: "8px 10px",
+      border: "1px solid GrayText", borderRadius: 8, background: "Canvas", color: "CanvasText",
+      boxShadow: "0 4px 16px #0004", font: "13px system-ui",
+    };
+  };
+  return createPortal(<>
+    {hovered && <style>{'body, body * { cursor: default !important; }'}</style>}
     <svg
       data-pdf-marks=""
       viewBox="0 0 1000 1000"
@@ -187,9 +245,26 @@ export function PdfPageMarks({
       }}
     >
       {lines?.map((r,i)=><text key={"ocr"+i} data-ocr-line="" x={r.x*1000} y={(r.y+r.h*.84)*1000} fontSize={r.h*1000} textLength={r.w*1000} lengthAdjust="spacingAndGlyphs" fill="transparent" style={{pointerEvents:tool?"none":"auto",userSelect:"text",cursor:"text"}}>{r.text}</text>)}
-      {marks.filter((m) => m.page === index).map(shape)}
+      {marks.filter((m) => m.page === index).map(m =>
+        <g key={m.id} data-pdf-mark={m.id} data-selected={m.id === selected || undefined}
+          style={m.id === selected ? { filter: "drop-shadow(0 0 2px #168aff) drop-shadow(0 0 1px #168aff)" } : undefined}>
+          {shape(m)}
+        </g>)}
       {preview && shape(preview)}
-    </svg>,
+    </svg>
+    {hovered && hover && (!actions || hovered.id !== selected) && <div role="tooltip" style={{ ...popupStyle(hover), pointerEvents: "none" }}>
+      <strong>{describe(hovered)}</strong>
+      {(hovered.author || hovered.createdAt) && <div>{[hovered.author, hovered.createdAt && new Date(hovered.createdAt).toLocaleString()].filter(Boolean).join(" · ")}</div>}
+      <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 72, overflow: "hidden" }}>
+        {hovered.text || label("无批注内容", "No annotation text")}
+      </div>
+    </div>}
+    {chosen && anchor && actions && <div data-pdf-mark-actions="" role="group" aria-label={describe(chosen)}
+      style={{ ...popupStyle(anchor), display: "flex", gap: 8 }}>
+      <button type="button" title={label("编辑批注", "Edit annotation")} onClick={() => edit(chosen)}>{label("编辑批注", "Edit annotation")}</button>
+      <button type="button" title={label("删除这条批注", "Delete annotation")} onClick={() => remove(chosen.id)}>{label("删除这条批注", "Delete annotation")}</button>
+    </div>}
+    </>,
     doc.body,
   );
 }

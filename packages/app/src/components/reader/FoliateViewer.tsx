@@ -1013,7 +1013,7 @@ interface FoliateViewerProps {
   onSectionLoad?: (index: number) => void;
   onError?: (error: Error) => void;
   onSelection?: (selection: BookSelection | null) => void;
-  onShowAnnotation?: (cfi: string, range: Range, index: number) => void;
+  onShowAnnotation?: (cfi: string, range: Range, index: number, edit?: boolean) => void;
   onToggleSearch?: () => void;
   onToggleToc?: () => void;
   onToggleChat?: () => void;
@@ -3043,6 +3043,9 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         }
       }
 
+      if (doc && range && (annotation.note || annotation.previewText)) {
+        createNoteTooltip(doc, range, annotation.note || annotation.previewText, annotation.value, !!annotation.note);
+      }
       // If annotation has a note, only draw wavy underline (no highlight background)
       if (annotation.note) {
         console.log("[drawAnnotationHandler] Drawing wavy underline (has note)");
@@ -3050,14 +3053,6 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         cfisWithNotes.add(annotation.value);
         // Black wavy underline to indicate note presence — no highlight color
         draw(Overlayer.squiggly, { color: "#000000", width: 1.5, writingMode });
-        // Hover tooltip
-        if (doc && range) {
-          try {
-            createNoteTooltip(doc, range, annotation.note, annotation.value);
-          } catch {
-            // Ignore tooltip creation errors
-          }
-        }
       } else {
         console.log("[drawAnnotationHandler] Drawing regular highlight (no note)");
         // No note - remove from tracking set if present
@@ -3089,7 +3084,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
 
     const showAnnotationHandler = useCallback((event: Event) => {
       const detail = (event as CustomEvent).detail;
-      const { value, index, range } = detail;
+      const { value, index, range, edit } = detail;
 
       if (!value || !range) return;
 
@@ -3099,7 +3094,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
 
       // Always show the same annotation popover for existing highlights, including
       // highlights with notes, so actions like copy remain available.
-      onShowAnnotationRef.current?.(value, range, index);
+      onShowAnnotationRef.current?.(value, range, index, edit);
     }, []);
 
     // --- Selection listener ---
@@ -4503,7 +4498,7 @@ const NOTE_TOOLTIP_STYLES = `
 `;
 
 // Per-doc registry: cfi -> { range, note }
-const docNoteRegistries = new WeakMap<Document, Map<string, { range: Range; note: string }>>();
+const docNoteRegistries = new WeakMap<Document, Map<string, { range: Range; note: string; markdown: boolean }>>();
 
 // Global set to track CFIs that have notes (for showAnnotationHandler)
 const cfisWithNotes = new Set<string>();
@@ -4532,7 +4527,7 @@ function ensureNoteTooltipSystem(doc: Document) {
   // Inject styles
   const style = doc.createElement("style");
   style.id = "foliate-note-tooltip-styles";
-  style.textContent = NOTE_TOOLTIP_STYLES;
+  style.textContent = NOTE_TOOLTIP_STYLES + "\nhtml[data-annotation-hover], html[data-annotation-hover] * { cursor: default !important; }";
   doc.head.appendChild(style);
 
   // Create shared tooltip element
@@ -4547,14 +4542,15 @@ function ensureNoteTooltipSystem(doc: Document) {
   let activeCfi: string | null = null;
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const showTooltip = (note: string, range: Range) => {
+  const showTooltip = (note: string, range: Range, markdown: boolean) => {
     if (hideTimer) {
       clearTimeout(hideTimer);
       hideTimer = null;
     }
     // Render markdown as HTML
     try {
-      content.innerHTML = noteMarkdownToHtml(note);
+      if (markdown) content.innerHTML = noteMarkdownToHtml(note);
+      else content.textContent = note;
     } catch {
       content.textContent = note;
     }
@@ -4591,11 +4587,14 @@ function ensureNoteTooltipSystem(doc: Document) {
   };
 
   const hideTooltip = () => {
+    doc.documentElement.removeAttribute("data-annotation-hover");
+    if (hideTimer) clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
       tooltip.classList.remove("visible");
       activeCfi = null;
     }, 100);
   };
+  doc.documentElement.addEventListener("pointerleave", hideTooltip);
 
   // Check if a point is inside any rect of a range (with padding for wavy underline)
   const isPointInRange = (range: Range, x: number, y: number): boolean => {
@@ -4618,10 +4617,8 @@ function ensureNoteTooltipSystem(doc: Document) {
   // Event delegation on doc body
   doc.addEventListener("mousemove", (e: MouseEvent) => {
     const registry = docNoteRegistries.get(doc);
-    if (!registry || registry.size === 0) return;
-
-    let found: { cfi: string; range: Range; note: string } | null = null;
-    for (const [cfi, entry] of registry) {
+    let found: { cfi: string; range: Range; note: string; markdown: boolean } | null = null;
+    for (const [cfi, entry] of registry ?? []) {
       if (isPointInRange(entry.range, e.clientX, e.clientY)) {
         found = { cfi, ...entry };
         break;
@@ -4629,9 +4626,11 @@ function ensureNoteTooltipSystem(doc: Document) {
     }
 
     if (found) {
+      doc.documentElement.setAttribute("data-annotation-hover", "");
+      if (hideTimer) clearTimeout(hideTimer);
       if (activeCfi !== found.cfi) {
         activeCfi = found.cfi;
-        showTooltip(found.note, found.range);
+        showTooltip(found.note, found.range, found.markdown);
       }
     } else if (activeCfi) {
       hideTooltip();
@@ -4639,7 +4638,7 @@ function ensureNoteTooltipSystem(doc: Document) {
   });
 }
 
-function createNoteTooltip(doc: Document, range: Range, note: string, cfi?: string) {
+function createNoteTooltip(doc: Document, range: Range, note: string, cfi: string, markdown: boolean) {
   if (!cfi) return;
   ensureNoteTooltipSystem(doc);
   let registry = docNoteRegistries.get(doc);
@@ -4647,7 +4646,7 @@ function createNoteTooltip(doc: Document, range: Range, note: string, cfi?: stri
     registry = new Map();
     docNoteRegistries.set(doc, registry);
   }
-  registry.set(cfi, { range, note });
+  registry.set(cfi, { range, note, markdown });
 }
 
 function removeNoteTooltip(doc: Document, cfi: string) {

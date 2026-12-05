@@ -73,6 +73,20 @@ test("double-click edits the content and identity of all eight PDF markup types"
     await editor.getByLabel("Annotation text").fill("cancelled");
     await editor.getByRole("button", { name: "Cancel" }).click();
     await expect(dock.getByLabel("Annotation text")).toHaveValue("修订 Highlight");
+    await button("Close tools").click();
+    const highlight = (await frame.locator("[data-pdf-mark]").first().boundingBox())!;
+    const x = highlight.x + highlight.width / 2;
+    const y = highlight.y + highlight.height / 2;
+    await page.mouse.move(x, y);
+    await expect(frame.getByRole("tooltip")).toContainText("修订 Highlight");
+    await expect(frame.locator("body")).toHaveCSS("cursor", "default");
+    await page.mouse.click(x, y);
+    await expect(frame.locator("[data-pdf-mark][data-selected]")).toHaveCount(1);
+    await frame.getByRole("button", { name: "Delete annotation", exact: true }).click();
+    await expect(frame.locator("[data-pdf-mark]")).toHaveCount(7);
+    await button("PDF tools").click();
+    await button("Undo").click();
+    await expect(frame.locator("[data-pdf-mark]")).toHaveCount(8);
   } finally {
     desktop.dispose();
   }
@@ -129,6 +143,55 @@ test("records ordered PDF shortcuts, resolves a single-key prefix, and ignores t
     await readerFrame.locator("body").press("s");
     await readerFrame.locator("body").press("s");
     await expect(number).toHaveValue("3");
+  } finally {
+    desktop.dispose();
+  }
+});
+
+test("reflowable annotations preview selected text and open the note editor on double-click", async ({ page }) => {
+  const text = "A reliable annotation keeps the entire sentence.";
+  const path = "/selected/Annotations.txt";
+  const desktop = await installDesktopFixture(page, { imports: {
+    choose: () => [path],
+    files: { [path]: Buffer.from(text) },
+  } });
+  try {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Import Books", exact: true }).click();
+    await expect.poll(() => desktop.books().length).toBe(1);
+    await page.getByText(desktop.books()[0].title, { exact: true }).filter({ visible: true }).first().click();
+    const findReaderFrame = async () => {
+      for (const frame of page.mainFrame().childFrames()) {
+        if (await frame.getByText(text, { exact: true }).first().isVisible().catch(() => false)) return frame;
+      }
+    };
+    await expect.poll(async () => Boolean(await findReaderFrame())).toBe(true);
+    const frame = (await findReaderFrame())!;
+    const passage = frame.getByText(text, { exact: true }).first();
+    await expect(passage).toBeVisible();
+    const textBox = await passage.evaluate(element => {
+      const doc = element.ownerDocument;
+      const range = doc.createRange();
+      range.selectNodeContents(element);
+      const bounds = element.getBoundingClientRect();
+      const rect = range.getBoundingClientRect();
+      return { left: rect.left - bounds.left, top: rect.top - bounds.top, width: rect.width, height: rect.height };
+    });
+    const box = (await passage.boundingBox())!;
+    const left = box.x + textBox.left;
+    const y = box.y + textBox.top + textBox.height / 2;
+    await page.mouse.move(left, y);
+    await page.mouse.down();
+    await page.mouse.move(left + textBox.width, y, { steps: 10 });
+    await page.mouse.up();
+    const highlight = page.locator("[data-selection-popover]").getByRole("button", { name: "Highlight", exact: true });
+    await highlight.click();
+    const x = left + 24;
+    await page.mouse.move(x, y);
+    const preview = frame.locator(".foliate-note-tooltip.visible");
+    await expect(preview).toContainText(text);
+    await page.mouse.dblclick(x, y);
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeVisible();
   } finally {
     desktop.dispose();
   }

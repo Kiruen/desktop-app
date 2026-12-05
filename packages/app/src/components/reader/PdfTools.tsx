@@ -64,6 +64,10 @@ export function PdfTools({
   const active=useAppStore(s=>s.activeTabId===tabId);
   const { i18n } = useTranslation();
   const label = (zh: string, en: string) => (i18n.language.startsWith("zh") ? zh : en);
+  const describe = (mark: PdfMark) => {
+    const [, zh, en] = tools.find(([kind]) => kind === mark.kind)!;
+    return label(zh, en);
+  };
   const key = "pdf-annotations-v1:" + bookId;
   const [marks, setMarks] = useState<PdfMark[]>(() => {
     try {
@@ -265,6 +269,10 @@ export function PdfTools({
     redo.current = [];
     store(next);
   }
+  function removeMark(id: string) {
+    commit(marks.filter(mark => mark.id !== id));
+    setSelected("");
+  }
   function markText(kind: "highlight" | "underline" | "strike" | "note", selection: PdfTextSelection, shade = color) {
     const { boxes, page, text } = selection;
     const points: PdfMark["points"] = kind === "note" ? [[boxes[0][0], boxes[0][1]]] : [
@@ -402,7 +410,7 @@ export function PdfTools({
           </DropdownMenuContent>
         </DropdownMenu>, document.body)}
       {chosen && editing === chosen.id && <PdfMarkEditor key={chosen.id} mark={chosen}
-        kindName={label(...(tools.find(t => t[0] === chosen.kind)!.slice(1) as [string, string]))}
+        kindName={describe(chosen)}
         label={label} close={() => setEditing("")} save={({ text, author, color }) => {
           if (author !== chosen.author || text !== chosen.text || color !== chosen.color) {
             commit(marks.map(m => m.id === chosen.id ? { ...m, text, author, color, modifiedAt: Date.now() } : m));
@@ -419,6 +427,11 @@ export function PdfTools({
           color={color}
           marks={marks}
           edit={editMark}
+          selected={editing ? "" : selected}
+          select={setSelected}
+          remove={removeMark}
+          describe={describe}
+          label={label}
           add={(mark) => {
             commit([...marks, newPdfMark(mark, defaultAuthor())]);
             setSelected(mark.id);
@@ -601,10 +614,7 @@ export function PdfTools({
                       commit(marks.map((m) => (m.id === chosen.id ? { ...m, text, modifiedAt: Date.now() } : m)));
                   }}
                 />
-                {action(label("删除这条批注", "Delete annotation"), () => {
-                  commit(marks.filter((m) => m.id !== chosen.id));
-                  setSelected("");
-                })}
+                {action(label("删除这条批注", "Delete annotation"), () => removeMark(chosen.id))}
               </div>
             )}
             <KnowledgeNotes />

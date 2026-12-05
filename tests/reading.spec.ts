@@ -841,6 +841,42 @@ test("Chinese storyteller badge stays on one line at tablet and phone widths", a
   }
 });
 
+test("subtitle height can be dragged in both directions and is restored when reopened", async ({ page }) => {
+  const desktop = await installDesktopFixture(page, { storyteller: true });
+  try {
+    await page.setViewportSize({ width: 1480, height: 920 });
+    await uploadAndOpen(page);
+    await title(page, "Storyteller Mode").click();
+    const card = page.locator("[data-subtitle-card]");
+    const grip = card.getByRole("button", { name: "Resize subtitles" });
+    const dimensions = async () => (await card.boundingBox())!;
+    const drag = async (delta: number) => {
+      const box = (await grip.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + delta, { steps: 6 });
+      await page.mouse.up();
+    };
+    await expect(grip).toBeVisible();
+    const before = await dimensions();
+    await drag(-160);
+    const expanded = await dimensions();
+    expect(expanded.height).toBeGreaterThan(before.height + 130);
+    expect(expanded.width).toBe(before.width);
+    expect(Math.abs(expanded.y + expanded.height - before.y - before.height)).toBeLessThan(3);
+
+    await drag(75);
+    const resized = await dimensions();
+    expect(resized.height).toBeLessThan(expanded.height - 65);
+    expect(resized.height).toBeGreaterThan(before.height + 60);
+    await title(page, "Storyteller Mode").click();
+    await expect(grip).toBeHidden();
+    await title(page, "Storyteller Mode").click();
+    await expect(grip).toBeVisible();
+    expect(Math.abs((await dimensions()).height - resized.height)).toBeLessThan(3);
+  } finally { desktop.dispose(); }
+});
+
 test("subtitle layout rescales without changing type or PDF zoom and cache actions work on collapsed entries", async ({ page }) => {
   const desktop = await installDesktopFixture(page, { storyteller:true });
   try {

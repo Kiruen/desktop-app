@@ -47,6 +47,8 @@ function normalizeSettings(raw?: Partial<StorytellerSettings>): StorytellerSetti
     listening: normalizeListening(raw?.listening ?? {teaser:merged.foreshadowing === "off" ? 0 : merged.foreshadowing === "every-page" ? 7 : 3}),
     perspective: ["first", "second", "third"].includes(merged.perspective) ? merged.perspective : "original",
     subtitleScale: Math.max(0.5, Math.min(2.5, Number(merged.subtitleScale) || 1)),
+    subtitleHeight: typeof merged.subtitleHeight === "number" && Number.isFinite(merged.subtitleHeight)
+      ? Math.max(32, merged.subtitleHeight) : undefined,
     panelOpacity: Math.max(0.35, Math.min(1, merged.panelOpacity || 1)),
     panelPosition: {
       x: Math.max(0, Math.min(1, merged.panelPosition?.x ?? 0.5)),

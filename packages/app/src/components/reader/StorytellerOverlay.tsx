@@ -152,6 +152,7 @@ export function StorytellerOverlay({
   const updateTTSConfig = useTTSStore((s) => s.updateConfig);
 
   const panelRef = useRef<HTMLDivElement>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
   const subtitleScale = settings.subtitleScale ?? 1;
   useEffect(() => {
     const panel = panelRef.current;
@@ -168,10 +169,31 @@ export function StorytellerOverlay({
     return () => panel.removeEventListener("wheel", resize);
   }, [visible, updateSettings]);
   type Position = { x: number; y: number };
+  type SubtitleResize = { height: number; panelHeight: number; panelBottom: number; viewport: number; top: number };
+  const resizeStart = useRef<(SubtitleResize & { clientY: number }) | null>(null);
+  const [resizePreview, setResizePreview] = useState<{ subtitleHeight: number; panelPosition: Position } | null>(null);
   const drag = useRef<{ clientX: number; clientY: number; position: Position } | null>(null);
   const [dragPosition, setDragPosition] = useState<Position | null>(null);
-  const position = dragPosition ?? settings.panelPosition;
+  const position = resizePreview?.panelPosition ?? dragPosition ?? settings.panelPosition;
   const clamp = (value: number) => Math.max(0, Math.min(1, value));
+  const subtitleHeight = resizePreview?.subtitleHeight ?? settings.subtitleHeight;
+  const readSubtitleSize = (): SubtitleResize | undefined => {
+    const panel = panelRef.current;
+    const parent = panel?.parentElement;
+    const transcript = transcriptRef.current;
+    if (!panel || !parent || !transcript) return;
+    const panelTop = panel.getBoundingClientRect().top - parent.getBoundingClientRect().top;
+    return { height: transcript.offsetHeight, panelHeight: panel.offsetHeight,
+      panelBottom: panelTop + panel.offsetHeight, viewport: parent.clientHeight, top: panelTop };
+  };
+  const resizeSubtitles = (start: SubtitleResize, delta: number) => {
+    const maxHeight = Math.max(32, Math.min(start.height + start.top, window.innerHeight - 250));
+    const height = Math.round(Math.min(maxHeight, Math.max(32, start.height + delta)));
+    const panelHeight = start.panelHeight + height - start.height;
+    return { subtitleHeight: height, panelPosition: {
+      x: position.x, y: clamp((start.panelBottom - panelHeight) / Math.max(1, start.viewport - panelHeight)),
+    } };
+  };
   const move = (clientX: number, clientY: number) => {
     const panel = panelRef.current;
     const parent = panel?.parentElement;
@@ -313,7 +335,46 @@ export function StorytellerOverlay({
         {!settings.panelCollapsed && <>
         {/* Live Storyteller Subtitle / Teleprompter Card */}
         {settings.showSubtitles && (
-          <div data-subtitle-card="" data-drag-surface="" className="pointer-events-auto w-full rounded-2xl border border-border/60 bg-background/92 px-4 py-2.5 shadow-lg backdrop-blur-md transition-all">
+          <div data-subtitle-card="" data-drag-surface="" className="pointer-events-auto relative w-full rounded-2xl border border-border/60 bg-background/92 px-4 py-2.5 shadow-lg backdrop-blur-md">
+            {speechSegments.length > 0 && (
+              <button
+                type="button"
+                data-subtitle-resize=""
+                aria-label={zh ? "调整字幕高度" : "Resize subtitles"}
+                title={zh ? "上下拖动调整字幕高度" : "Drag up or down to resize subtitles"}
+                className="group absolute left-1/2 top-0 flex h-3 w-20 -translate-x-1/2 -translate-y-1/2 cursor-ns-resize touch-none items-center justify-center rounded focus-visible:outline focus-visible:outline-2"
+                onPointerDown={event => {
+                  if (event.button !== 0 || !event.isPrimary) return;
+                  const size = readSubtitleSize();
+                  if (!size) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  resizeStart.current = { ...size, clientY: event.clientY };
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                }}
+                onPointerMove={event => {
+                  const start = resizeStart.current;
+                  if (start) setResizePreview(resizeSubtitles(start, start.clientY - event.clientY));
+                }}
+                onPointerUp={event => {
+                  const start = resizeStart.current;
+                  if (start && start.clientY !== event.clientY) updateSettings(resizeSubtitles(start, start.clientY - event.clientY));
+                  resizeStart.current = null;
+                  setResizePreview(null);
+                }}
+                onLostPointerCapture={() => { resizeStart.current = null; setResizePreview(null); }}
+                onKeyDown={event => {
+                  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                  const size = readSubtitleSize();
+                  if (!size) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  updateSettings(resizeSubtitles(size, event.key === "ArrowUp" ? 24 : -24));
+                }}
+              >
+                <span className="h-1 w-9 rounded-full bg-muted-foreground/45 group-hover:bg-foreground/70" />
+              </button>
+            )}
             <div data-drag-surface="" className="touch-none cursor-grab mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px]">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-amber-500/12 px-2 py-0.5 font-medium text-amber-600 dark:text-amber-400">
@@ -368,7 +429,10 @@ export function StorytellerOverlay({
                 )}
                 <button
                   type="button"
-                  onClick={() => setSubtitlesExpanded((prev) => !prev)}
+                  onClick={() => {
+                    updateSettings({ subtitleHeight: undefined });
+                    setSubtitlesExpanded((prev) => !prev);
+                  }}
                   className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
                   aria-label="Toggle subtitle height"
                 >
@@ -386,10 +450,13 @@ export function StorytellerOverlay({
             )}
             {speechSegments.length > 0 ? (
               <div
+                ref={transcriptRef}
                 className={cn(
-                  "overflow-y-auto pr-1 text-[13px] leading-relaxed transition-all",
+                  "overflow-y-auto pr-1 text-[13px] leading-relaxed",
                 )}
-                style={{ maxHeight: "min(50vh, " + ((subtitlesExpanded ? 9 : 4) * subtitleScale) + "rem)" }}
+                style={subtitleHeight === undefined
+                  ? { maxHeight: "min(50vh, " + ((subtitlesExpanded ? 9 : 4) * subtitleScale) + "rem)" }
+                  : { height: subtitleHeight, maxHeight: "max(32px, calc(100dvh - 250px))" }}
               >
                 {speechSegments.map((sentence, idx) => {
                   const isActive = idx === safeChunkIndex && (isPlaying || phase === "paused");

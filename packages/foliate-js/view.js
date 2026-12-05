@@ -453,7 +453,7 @@ export class View extends HTMLElement {
       (e) => {
         const [value, range] = overlayer.hitTest(e);
         if (value && !value.startsWith(SEARCH_PREFIX)) {
-          this.#emit("show-annotation", { value, index, range });
+          this.#emit("show-annotation", { value, index, range, edit: e.detail === 2 });
         }
       },
       false,

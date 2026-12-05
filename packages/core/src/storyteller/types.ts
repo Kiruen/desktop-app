@@ -36,6 +36,7 @@ export interface StorytellerSettings {
   /** Narrator persona style */
   perspective: "original" | "first" | "second" | "third";
   subtitleScale?: number;
+  subtitleHeight?: number;
   panelOpacity: number;
   panelCollapsed: boolean;
   panelPosition: { x: number; y: number };

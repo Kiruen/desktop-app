@@ -475,7 +475,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
 
   // Track which highlights have been rendered (id -> {cfi, note, color}) to detect changes
   const renderedHighlightsRef = useRef<
-    Map<string, { cfi: string; hasNote: boolean; color?: HighlightColor }>
+    Map<string, { cfi: string; note?: string; color?: HighlightColor }>
   >(new Map());
 
   // Reset rendered highlights tracking when book changes
@@ -628,11 +628,10 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
         if (!h.cfi) continue;
 
         const existing = renderedHighlightsRef.current.get(h.id);
-        const hasNote = !!h.note;
         const color = h.color || "yellow";
 
         // Check if we need to re-render (new highlight, note status changed, or color changed)
-        const needsRender = !existing || existing.hasNote !== hasNote || existing.color !== color;
+        const needsRender = !existing || existing.note !== h.note || existing.color !== color;
 
         if (needsRender) {
           // Remove old annotation if exists
@@ -646,8 +645,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
             type: "highlight",
             color,
             note: h.note, // Pass note for wavy underline + tooltip
+            previewText: h.text,
           });
-          renderedHighlightsRef.current.set(h.id, { cfi: h.cfi, hasNote, color });
+          renderedHighlightsRef.current.set(h.id, { cfi: h.cfi, note: h.note, color });
         }
       }
     }, 100);
@@ -1333,10 +1333,11 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
               type: "highlight",
               color: h.color || "yellow",
               note: h.note, // Pass note for wavy underline + tooltip
+              previewText: h.text,
             });
             renderedHighlightsRef.current.set(h.id, {
               cfi: h.cfi,
-              hasNote: !!h.note,
+              note: h.note,
               color: h.color || "yellow",
             });
           }
@@ -1541,12 +1542,12 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
           value: selection.cfi,
           type: "highlight",
           color,
+          previewText: selection.text,
         });
 
         // Track as rendered
         renderedHighlightsRef.current.set(highlightId, {
           cfi: selection.cfi,
-          hasNote: false,
           color,
         });
       }
@@ -1612,10 +1613,16 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
 
   // Handle show-annotation event (user clicked on existing highlight)
   const handleShowAnnotation = useCallback(
-    (cfi: string, range: Range, index: number) => {
+    (cfi: string, range: Range, index: number, edit?: boolean) => {
       // Find the highlight with this CFI
       const highlight = highlights.find((h) => h.bookId === bookId && h.cfi === cfi);
       if (!highlight) return;
+      if (edit) {
+        range.startContainer.ownerDocument?.getSelection()?.removeAllRanges();
+        setSelection(null);
+        useNotebookStore.getState().startEditNote(highlight);
+        return;
+      }
 
       // Get rects for positioning the popover
       const rects = Array.from(range.getClientRects());
