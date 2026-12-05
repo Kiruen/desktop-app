@@ -646,6 +646,22 @@ export class View extends HTMLElement {
   setSearchIndicator(type = "outline", options = {}) {
     this.#searchIndicatorConfig = { type, options };
   }
+  async collectTTSAfter(cfi, count) {
+    const { index } = this.resolveCFI(cfi);
+    const { TTS } = await import("./tts.js");
+    const contents = this.renderer.getContents();
+    for (let i = index; i < this.book.sections.length; i++) {
+      const section = this.book.sections[i];
+      if (section.linear === "no") continue;
+      const doc = contents.find(content => content.index === i)?.doc ?? await section.createDocument?.();
+      if (!doc?.body) continue;
+      const tts = new TTS(doc, textWalker, null, null, range => this.getCFI(i, range), "sentence");
+      if (i === index && !tts.alignCfi(cfi)) continue;
+      const batch = tts.collectDetails(count, { offset: 1 });
+      if (batch.length) return batch;
+    }
+    return [];
+  }
   async initTTS(granularity = "word", highlight, filterFunc) {
     const contents = this.renderer.getContents();
     const primaryIndex = this.renderer.primaryIndex;

@@ -37,6 +37,7 @@ export function PdfPageMarks({
   const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
   const [anchor, setAnchor] = useState<{ id: string; x: number; y: number } | null>(null);
   const draft = useRef<PdfMark | null>(null);
+  const drawingClick = useRef(false);
   useEffect(() => {
     if (!canvas) return;
     const update = () => setBounds(canvas.getBoundingClientRect());
@@ -82,8 +83,9 @@ export function PdfPageMarks({
       leave();
       setAnchor(null);
     };
+    const pointerDown = () => { drawingClick.current = Boolean(tool); };
     const click = (event: MouseEvent) => {
-      if (tool || event.button !== 0 || (event.target as Element)?.closest?.("[data-pdf-mark-actions]")) return;
+      if (tool || drawingClick.current || event.button !== 0 || (event.target as Element)?.closest?.("[data-pdf-mark-actions]")) return;
       if (doc.getSelection()?.toString().trim()) return;
       const mark = hit(event.clientX, event.clientY);
       select(mark?.id ?? "");
@@ -92,12 +94,14 @@ export function PdfPageMarks({
     };
     doc.addEventListener("dblclick", openMark, true);
     doc.addEventListener("click", click, true);
+    doc.addEventListener("pointerdown", pointerDown, true);
     doc.addEventListener("pointermove", move, true);
     doc.documentElement.addEventListener("pointerleave", leave);
     doc.addEventListener("scroll", scroll, true);
     return () => {
       doc.removeEventListener("dblclick", openMark, true);
       doc.removeEventListener("click", click, true);
+      doc.removeEventListener("pointerdown", pointerDown, true);
       doc.removeEventListener("pointermove", move, true);
       doc.documentElement.removeEventListener("pointerleave", leave);
       doc.removeEventListener("scroll", scroll, true);
@@ -244,7 +248,7 @@ export function PdfPageMarks({
         setPreview(null);
       }}
     >
-      {lines?.map((r,i)=><text key={"ocr"+i} data-ocr-line="" x={r.x*1000} y={(r.y+r.h*.84)*1000} fontSize={r.h*1000} textLength={r.w*1000} lengthAdjust="spacingAndGlyphs" fill="transparent" style={{pointerEvents:tool?"none":"auto",userSelect:"text",cursor:"text"}}>{r.text}</text>)}
+      {lines?.map((r,i)=><text key={"ocr"+i} data-ocr-line={[r.x, r.y, r.w, r.h].join(",")} x={r.x*1000} y={(r.y+r.h*.84)*1000} fontSize={r.h*1000} textLength={r.w*1000} lengthAdjust="spacingAndGlyphs" fill="transparent" style={{pointerEvents:tool?"none":"auto",userSelect:"text",cursor:"text"}}>{r.text}</text>)}
       {marks.filter((m) => m.page === index).map(m =>
         <g key={m.id} data-pdf-mark={m.id} data-selected={m.id === selected || undefined}
           style={m.id === selected ? { filter: "drop-shadow(0 0 2px #168aff) drop-shadow(0 0 1px #168aff)" } : undefined}>

@@ -980,7 +980,8 @@ export interface FoliateViewerHandle {
     pageInputMode?: StorytellerPageInputMode;
     imageQuality?: StorytellerImageQuality;
   }) => Promise<StorytellerPageSnapshot | null>;
-  setTTSHighlight: (cfi: string | null, color?: string, text?: string) => Promise<void>;
+  setTTSHighlight: (cfi: string | null, color?: string, text?: string, scroll?: boolean) => Promise<void>;
+  getNextTTSSegments: (cfi: string) => Promise<TTSSegmentDetail[]>;
   /** Extract all paragraphs from current section for chapter translation */
   getChapterParagraphs: () => ChapterParagraph[];
   /** Inject translated paragraphs below each original paragraph */
@@ -1440,7 +1441,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         if (!view || !renderer || !contents.length) return [];
 
         if (isFixedLayout) {
-          const visibleIndices = getVisibleFixedLayoutIndices(view, contents);
+          const targetIndex = alignCfi ? view.resolveCFI(alignCfi)?.index : undefined;
+          const visibleIndices = targetIndex == null ? getVisibleFixedLayoutIndices(view, contents) : [targetIndex];
           const segments: TTSSegmentDetail[] = [];
           for (const idx of visibleIndices) {
             let pageText = await readSectionPlainText(idx);
@@ -2421,7 +2423,22 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           }
         },
         getStorytellerPageSnapshot,
-        setTTSHighlight: async (cfi: string | null, color?: string, text?: string) => {
+        getNextTTSSegments: async (cfi: string) => {
+          const view = viewRef.current;
+          if (!view) return [];
+          if (!isFixedLayout) {
+            const source = view as FoliateView & { collectTTSAfter: (cfi: string, count: number) => Promise<TTSSegmentDetail[]> };
+            return source.collectTTSAfter(cfi, 20);
+          }
+          const index = view.resolveCFI(cfi)?.index;
+          if (index == null) return [];
+          for (let next = index + 1; next < (bookDoc.sections?.length ?? 0); next++) {
+            const batch = await getVisibleTTSSegments(`epubcfi(/6/${(next + 1) * 2})`);
+            if (batch.length) return batch;
+          }
+          return [];
+        },
+        setTTSHighlight: async (cfi: string | null, color?: string, text?: string, scroll = true) => {
           const resolvedColor = color || "rgba(96, 165, 250, 0.35)";
           ttsHighlightStateRef.current = {
             cfi,
@@ -2482,7 +2499,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
                     doc.body.append(mark);
                     marks.push(mark);
                   }
-                  requestAnimationFrame(() => {
+                  if (scroll) requestAnimationFrame(() => {
                     if (doc.defaultView) {
                       scrollFixedDocRectsIntoView(view, doc, marks.map((m) => m.getBoundingClientRect()));
                     }
@@ -2512,7 +2529,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
               type: "tts-highlight",
               color: resolvedColor,
             });
-            if (!isFixedLayout) {
+            if (scroll && !isFixedLayout) {
               const resolved = view.resolveCFI?.(cfi);
               const targetItem =
                 resolved?.index != null

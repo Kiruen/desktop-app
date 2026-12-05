@@ -53,6 +53,8 @@ interface TTSPageProps {
   totalPages: number;
   sourceLabel: string;
   continuousEnabled: boolean;
+  autoReadCurrentPage: boolean;
+  onToggleAutoReadCurrentPage: () => void;
   narrationSegments?: TTSLyricSegment[];
   prevNarrationSegments?: TTSLyricSegment[];
   currentChunkIndex?: number;
@@ -94,6 +96,8 @@ export function TTSPage({
   totalPages,
   sourceLabel,
   continuousEnabled,
+  autoReadCurrentPage,
+  onToggleAutoReadCurrentPage,
   narrationSegments,
   prevNarrationSegments,
   currentChunkIndex = 0,
@@ -816,6 +820,18 @@ export function TTSPage({
             }`}
           >
             {continuousEnabled ? t("tts.autoContinuePage") : t("tts.keepPageAligned")}
+          </button>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoReadCurrentPage}
+            onClick={onToggleAutoReadCurrentPage}
+            className={`rounded-full border px-3 py-1 text-[10px] font-semibold transition-colors ${
+              autoReadCurrentPage ? "border-primary/30 bg-primary/10 text-primary"
+                : "border-border/60 bg-background text-muted-foreground hover:bg-muted"
+            }`}
+          >
+            {t("tts.autoReadCurrentPage", "Automatically read current page")}
           </button>
 
           <div className="mx-4 h-4 w-px bg-border/50" />

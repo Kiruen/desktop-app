@@ -687,6 +687,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   const [isReimporting, setIsReimporting] = useState(false);
   const [ttsSourceKind, setTtsSourceKind] = useState<"page" | "selection">("page");
   const [ttsContinuousEnabled, setTtsContinuousEnabled] = useState(true);
+  const [ttsFollowPage, setTtsFollowPage] = useState(() => localStorage.getItem("tts-auto-read-current-page") === "true");
   const [ttsLastText, setTtsLastText] = useState("");
   const [ttsSegments, setTtsSegments] = useState<TTSSegment[]>([]);
   const [ttsPrevPageSegments, setTtsPrevPageSegments] = useState<TTSSegment[]>([]);
@@ -766,9 +767,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   /** Stores the callback to resume TTS after a page turn; triggered by handleRelocate */
   const pendingTTSContinueCallbackRef = useRef<(() => void) | null>(null);
   const pendingTTSContinueSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const startPageTTSFromCfiRef = useRef<
-    ((targetCfi: string, targetText?: string) => Promise<void>) | null
-  >(null);
+  const restartTTSAtVisiblePage = useRef<(() => Promise<void>) | null>(null);
+  const lastTTSViewPage = useRef("");
+  const ttsStartRequest = useRef(0);
   const previousReaderBookIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -790,6 +791,8 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       stopPlayback = false,
       clearSessionBinding = false,
     }: { stopPlayback?: boolean; clearSessionBinding?: boolean } = {}) => {
+      ttsStartRequest.current++;
+      lastTTSViewPage.current = "";
       ttsContinuousRef.current = false;
       pendingTTSContinueCallbackRef.current = null;
       if (pendingTTSContinueSafetyTimerRef.current) {
@@ -1153,6 +1156,10 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       const sectionIndex = detail.section?.current ?? 0;
       const cfi = detail.cfi || `section-${sectionIndex}`;
       const sectionTotal = detail.section?.total;
+      const pageKey = isFixedLayout ? String(sectionIndex) : detail.page
+        ? `${sectionIndex}:${detail.page.current}` : cfi;
+      const changedPage = lastTTSViewPage.current && lastTTSViewPage.current !== pageKey;
+      lastTTSViewPage.current = pageKey;
 
       currentSectionIndexRef.current = sectionIndex;
       if (typeof sectionTotal === "number" && Number.isFinite(sectionTotal)) {
@@ -1268,6 +1275,11 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
           pendingTTSContinueSafetyTimerRef.current = null;
         }
         void cb();
+      } else if (changedPage && ttsFollowPage && !storyteller.isOpen && ttsSourceKind === "page") {
+        const playback = useTTSStore.getState();
+        if (playback.currentBookId === bookId && (playback.playState === "playing" || playback.playState === "loading")) {
+          void restartTTSAtVisiblePage.current?.();
+        }
       }
       storyteller.notifyRelocate(isFixedLayout ? detail.section?.current : undefined);
     },
@@ -1278,6 +1290,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       setProgress,
       setChapter,
       storyteller.notifyRelocate,
+      storyteller.isOpen,
+      ttsFollowPage,
+      ttsSourceKind,
       throttledSaveProgress,
       translationReady,
     ],
@@ -1784,6 +1799,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       currentTTSSegment?.cfi || null,
       "rgba(96, 165, 250, 0.35)",
       currentTTSSegment?.text,
+      false,
     );
   }, [bookId, currentTTSSegment?.cfi, currentTTSSegment?.text, ttsCurrentBookId, ttsPlayState, ttsSourceKind]);
 
@@ -1983,76 +1999,30 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   const handleTTSPageEnd = useCallback(() => {
     if (!ttsContinuousRef.current) return;
     const previousSegments = ttsSegmentsRef.current;
-    const previousFirstCfi =
-      previousSegments[0]?.cfi || currentTTSSegment?.cfi || readerTab?.currentCfi || null;
-    const previousLastCfi =
-      previousSegments[previousSegments.length - 1]?.cfi ||
-      currentTTSSegment?.cfi ||
-      previousFirstCfi;
-    const previousText = ttsLastTextRef.current;
-
-    if (previousSegments.length > 0) {
-      setTtsPrevPageSegments((prev) => mergeUniqueTTSSegments(prev, previousSegments, "append"));
-    }
-
-    // Clear any lingering safety timer from a previous page turn
-    if (pendingTTSContinueSafetyTimerRef.current) {
-      clearTimeout(pendingTTSContinueSafetyTimerRef.current);
-      pendingTTSContinueSafetyTimerRef.current = null;
-    }
-    pendingTTSContinueCallbackRef.current = null;
-
-    // Clear TTS highlight BEFORE navigating — otherwise addAnnotation for the
-    // old segment's CFI will navigate the renderer back to the previous page
+    const anchor = previousSegments[previousSegments.length - 1]?.cfi;
+    const request = ttsStartRequest.current;
     void foliateRef.current?.setTTSHighlight(null);
-
     void (async () => {
-      if (!ttsContinuousRef.current) return;
-      const restartFromCfi = startPageTTSFromCfiRef.current;
-      const context = await foliateRef.current?.getTTSSegmentContext(previousLastCfi || "", 0, 20);
-      const nextSegment =
-        (context?.after || []).find((segment) => segment.text.trim().length > 0) || null;
-      console.log("[ReaderView][TTS] continue from context", {
-        previousFirstCfi,
-        previousLastCfi,
-        previousTextLength: previousText.length,
-        nextCfi: nextSegment?.cfi || null,
-        nextTextLength: nextSegment?.text?.length || 0,
-        afterCount: context?.after?.length || 0,
-      });
-
-      if (nextSegment?.cfi && restartFromCfi) {
-        await restartFromCfi(nextSegment.cfi, nextSegment.text);
+      const next = anchor ? await foliateRef.current?.getNextTTSSegments(anchor).catch(error => {
+        console.error("[ReaderView][TTS] Could not continue reading", error);
+        return [];
+      }) : [];
+      if (!ttsContinuousRef.current || request !== ttsStartRequest.current || ttsSegmentsRef.current !== previousSegments) return;
+      if (next?.length) {
+        setTtsPrevPageSegments(prev => mergeUniqueTTSSegments(prev, previousSegments, "append"));
+        setTtsSegments(next);
+        ttsSegmentsRef.current = next;
+        setTtsLastText(next.map(segment => segment.text).join(" "));
+        setTtsFutureSegments([]);
+        ttsSetCurrentLocation(next[0].cfi);
+        ttsPlay(next.map(segment => segment.text));
         return;
       }
-
-      const nextChapterIndex = getAdjacentTTSSectionIndex(
-        getCurrentTTSSectionIndex(),
-        getKnownTTSSectionTotal(),
-        "next",
-      );
-      if (
-        nextChapterIndex !== null &&
-        queueDesktopTTSSectionTransition(nextChapterIndex, { autoResume: true })
-      ) {
-        return;
-      }
-
-      // No more text (end of book) — stop TTS
       ttsContinuousRef.current = false;
       ttsSetOnEnd(null);
       ttsStop();
     })();
-  }, [
-    currentTTSSegment?.cfi,
-    getCurrentTTSSectionIndex,
-    getKnownTTSSectionTotal,
-    mergeUniqueTTSSegments,
-    queueDesktopTTSSectionTransition,
-    readerTab?.currentCfi,
-    ttsSetOnEnd,
-    ttsStop,
-  ]);
+  }, [mergeUniqueTTSSegments, ttsPlay, ttsSetCurrentLocation, ttsSetOnEnd, ttsStop]);
 
   useEffect(() => {
     // Storyteller owns the end callback through sentence and page transitions.
@@ -2107,6 +2077,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     (text: string) => {
       const normalized = text.trim();
       if (!normalized) return;
+      ttsStartRequest.current++;
       const segments = splitNarrationText(normalized)
         .filter(Boolean)
         .map((segmentText) => ({ text: segmentText, cfi: null }));
@@ -2139,12 +2110,19 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   );
 
   const startPageTTS = useCallback(
-    async (continuous = ttsContinuousEnabled) => {
+    async (continuous = ttsContinuousEnabled, followPage = false) => {
+      const request = ++ttsStartRequest.current;
       const segments =
         (await foliateRef.current?.getVisibleTTSSegments())?.map((segment) => ({
           text: segment.text.trim(),
           cfi: segment.cfi,
         })) ?? [];
+      if (request !== ttsStartRequest.current) return;
+      if (followPage) {
+        const playback = useTTSStore.getState();
+        if (playback.currentBookId !== bookId || playback.playState === "paused" ||
+            (playback.playState === "stopped" && playback.playbackPhase !== "ended")) return;
+      }
       const normalizedSegments = segments.filter((segment) => segment.text.length > 0);
       const normalized = normalizedSegments
         .map((segment) => segment.text)
@@ -2168,7 +2146,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       ttsSetOnEnd(continuous ? handleTTSPageEnd : null);
       ttsSetCurrentBook(book?.meta.title ?? "", readerTab?.chapterTitle ?? "", bookId);
       ttsSetCurrentLocation(normalizedSegments[0]?.cfi || readerTab?.currentCfi || "");
-      setShowTTS(true);
+      if (!followPage) setShowTTS(true);
       void primeDesktopTTSLyricContext(
         normalizedSegments[normalizedSegments.length - 1]?.cfi ||
           normalizedSegments[0]?.cfi ||
@@ -2249,8 +2227,8 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   );
 
   useEffect(() => {
-    startPageTTSFromCfiRef.current = startPageTTSFromCfi;
-  }, [startPageTTSFromCfi]);
+    restartTTSAtVisiblePage.current = () => startPageTTS(ttsContinuousEnabled, true);
+  }, [startPageTTS, ttsContinuousEnabled]);
 
   // Track the chapter that was active when TTS was last started
   const ttsStartChapterRef = useRef<string>("");
@@ -2330,16 +2308,6 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     ttsLastText,
     ttsSourceKind,
   ]);
-
-  const handleReturnToReadingFromTTS = useCallback(() => {
-    const targetCfi = currentTTSSegment?.cfi || ttsCurrentLocationCfi || readerTab?.currentCfi;
-    setShowTTS(false);
-    if (!targetCfi) return;
-    navigateToCfi(targetCfi);
-    window.setTimeout(() => {
-      foliateRef.current?.highlightCFITemporarily(targetCfi, 1200);
-    }, 120);
-  }, [currentTTSSegment?.cfi, navigateToCfi, readerTab?.currentCfi, ttsCurrentLocationCfi]);
 
   const handleTTSPlayPause = useCallback(async () => {
     if (ttsPlayState === "loading" || ttsPlayState === "playing") {
@@ -3063,12 +3031,18 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
               ttsSourceKind === "selection" ? t("tts.fromSelection") : t("tts.fromCurrentPage")
             }
             continuousEnabled={ttsContinuousEnabled}
+            autoReadCurrentPage={ttsFollowPage}
+            onToggleAutoReadCurrentPage={() => {
+              const enabled = !ttsFollowPage;
+              setTtsFollowPage(enabled);
+              localStorage.setItem("tts-auto-read-current-page", String(enabled));
+            }}
             narrationSegments={[...ttsNarrationSegments, ...ttsFutureSegments]}
             prevNarrationSegments={ttsPrevPageSegments}
             currentChunkIndex={ttsCurrentChunkIndex}
             totalChunks={ttsTotalChunks}
             onClose={() => setShowTTS(false)}
-            onReturnToReading={handleReturnToReadingFromTTS}
+            onReturnToReading={() => setShowTTS(false)}
             onReplay={handleTTSReplay}
             onPlayPause={handleTTSPlayPause}
             onStop={() => {

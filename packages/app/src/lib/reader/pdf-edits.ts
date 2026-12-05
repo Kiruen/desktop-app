@@ -5,19 +5,34 @@ export interface PdfTextSelection { page: number; boxes: LineBox[]; text: string
 
 export function pdfTextSelection(range: Range, page: number, text: string): PdfTextSelection | undefined {
   const doc = range.startContainer.ownerDocument;
-  const area = doc?.querySelector("canvas")?.getBoundingClientRect();
+  const area = doc?.querySelector("#canvas")?.getBoundingClientRect();
   if (!doc || !area?.width || !area.height || !text.trim()) return;
   const ancestor = range.commonAncestorContainer;
   const walker = doc.createTreeWalker(ancestor, NodeFilter.SHOW_TEXT);
   const boxes: LineBox[] = [];
   const limit = (n: number) => Math.min(1, Math.max(0, n));
   for (let node = ancestor.nodeType === 3 ? ancestor : walker.nextNode(); node; node = walker.nextNode()) {
-    if (!range.intersectsNode(node) || !node.parentElement?.closest(".textLayer, [data-ocr-line]")) continue;
+    const parent = node.parentElement;
+    if (!range.intersectsNode(node) || !parent?.closest(".textLayer, [data-ocr-line]")) continue;
     const piece = doc.createRange();
     piece.selectNodeContents(node);
     if (node === range.startContainer) piece.setStart(node, range.startOffset);
     if (node === range.endContainer) piece.setEnd(node, range.endOffset);
     if (!piece.toString().trim()) continue;
+    if (parent.matches("[data-ocr-line]")) {
+      const line = parent as unknown as SVGTextElement;
+      const [x, y, width, height] = (line.dataset.ocrLine ?? "").split(",").map(Number);
+      const count = line.getNumberOfChars();
+      const total = line.getComputedTextLength();
+      if (width > 0 && height > 0 && count && total > 0) {
+        const edge = (offset: number) => offset <= 0 ? x : offset >= count ? x + width
+          : x + width * limit(line.getSubStringLength(0, offset) / total);
+        const left = edge(piece.startOffset);
+        const right = edge(piece.endOffset);
+        if (right > left) boxes.push([limit(left), limit(y), limit(right), limit(y + height)]);
+        continue;
+      }
+    }
     for (const r of piece.getClientRects()) {
       const box: LineBox = [limit((r.left-area.left)/area.width), limit((r.top-area.top)/area.height),
         limit((r.right-area.left)/area.width), limit((r.bottom-area.top)/area.height)];

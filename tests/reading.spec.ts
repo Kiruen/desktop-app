@@ -500,6 +500,47 @@ for (const mode of ["text", "smart", "image"] as const) {
   });
 }
 
+test("read aloud keeps its original sequence unless automatic reading of the current page is enabled", async ({ page }) => {
+  const desktop = await installDesktopFixture(page);
+  try {
+    await uploadAndOpen(page);
+    await page.evaluate(() => {
+      const synth = window.speechSynthesis;
+      const speak = synth.speak.bind(synth);
+      synth.speak = utterance => {
+        Object.assign(window, {
+          finishFixtureSpeech: () => utterance.dispatchEvent(new SpeechSynthesisEvent("end", { utterance })),
+        });
+        speak(utterance);
+      };
+    });
+    const listen = page.getByRole("button", { name: "Text-to-Speech", exact: true });
+    const follow = page.getByRole("switch", { name: "Automatically read current page" });
+    const pageNumber = page.getByRole("textbox", { name: "Current PDF page" });
+    await listen.click();
+    await expect(follow).toHaveAttribute("aria-checked", "false");
+    await expect.poll(() => spoken(page)).toEqual([firstPage]);
+    await page.getByRole("button", { name: "Back to reading" }).click();
+    await pageNumber.fill("3");
+    await pageNumber.press("Enter");
+    await renderedPdfPage(page, thirdPage);
+    expect(await spoken(page)).toEqual([firstPage]);
+    await page.evaluate(() => (window as unknown as { finishFixtureSpeech: () => void }).finishFixtureSpeech());
+    await expect.poll(() => spoken(page)).toEqual([firstPage, secondPage]);
+    await expect(pageNumber).toHaveValue("3");
+    await listen.click();
+    await follow.click();
+    await expect(follow).toHaveAttribute("aria-checked", "true");
+    await page.getByRole("button", { name: "Back to reading" }).click();
+    await expect(pageNumber).toHaveValue("3");
+    await pageNumber.fill("1");
+    await pageNumber.press("Enter");
+    await expect.poll(() => spoken(page)).toEqual([firstPage, secondPage, firstPage]);
+  } finally {
+    desktop.dispose();
+  }
+});
+
 test("edits PDF pages, annotates a real canvas and exports a readable PDF copy",async({page})=>{
   test.setTimeout(85000);
   const desktop=await installDesktopFixture(page);
@@ -624,6 +665,51 @@ test("search opens matching passages and selects the exact hit on another PDF pa
     await expect(results.locator("mark")).toHaveCount(0);
     await input.press("Escape"); await expect(results).toHaveCount(0);
   } finally { desktop.dispose(); }
+});
+
+test("OCR text markup covers both complete selected lines and keeps their separate extents", async ({ page }) => {
+  const desktop = await installDesktopFixture(page);
+  try {
+    await uploadAndOpen(page);
+    const frame = page.frames().find(item => item.url().startsWith("blob:"))!;
+    const surface = frame.locator("svg[data-pdf-marks]");
+    await surface.evaluate(svg => {
+      for (const [x, y, width, text] of [[0.12, 0.3, 0.7, "Wide OCR line"], [0.08, 0.36, 0.4, "Follows here"]] as const) {
+        const line = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        line.setAttribute("data-ocr-line", [x, y, width, 0.025].join(","));
+        line.setAttribute("x", String(x * 1000));
+        line.setAttribute("y", String(y * 1000 + 21));
+        line.setAttribute("font-size", "25");
+        line.setAttribute("textLength", String(width * 1000));
+        line.setAttribute("lengthAdjust", "spacingAndGlyphs");
+        line.textContent = text;
+        svg.appendChild(line);
+      }
+    });
+    const menu = page.locator("[data-selection-popover]");
+    for (const [label, kind, shape] of [["Highlight", "highlight", "rect"], ["Underline", "underline", "line"], ["Strikeout", "strike", "line"]]) {
+      await surface.evaluate(svg => {
+        const [first, last] = Array.from(svg.querySelectorAll("[data-ocr-line]"));
+        const range = document.createRange();
+        range.setStart(first.firstChild!, 0);
+        range.setEnd(last.firstChild!, last.textContent!.length);
+        const selection = document.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
+        last.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, isPrimary: true }));
+      });
+      await menu.getByRole("button", { name: label, exact: true }).click();
+      const shapes = frame.locator(`[data-text-annotation=${kind}] ${shape}`);
+      await expect(shapes).toHaveCount(2);
+      const spans = await shapes.evaluateAll(nodes => nodes.map(node => {
+        const x = Number(node.getAttribute(node.tagName === "rect" ? "x" : "x1"));
+        return [x, node.tagName === "rect" ? x + Number(node.getAttribute("width")) : Number(node.getAttribute("x2"))];
+      }));
+      expect(spans.map(span => span.map(Math.round))).toEqual([[120, 820], [80, 480]]);
+    }
+  } finally {
+    desktop.dispose();
+  }
 });
 
 test("selected PDF passages keep per-line markup, customized shortcuts and exported geometry", async ({page}) => {
