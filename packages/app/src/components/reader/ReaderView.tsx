@@ -733,6 +733,8 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
   const ttsSetCurrentLocation = useTTSStore((s) => s.setCurrentLocation);
   const ttsCurrentLocationCfi = useTTSStore((s) => s.currentLocationCfi);
   const ttsCurrentBookId = useTTSStore((s) => s.currentBookId);
+  const lastTtsHighlightKeyRef = useRef<string | null>(null);
+  const pendingTtsHighlightScrollRef = useRef(false);
   const ttsNarrationSegments = useMemo(() => {
     if (ttsSegments.length > 0) {
       return ttsSegments.filter((segment) => segment.text.trim().length > 0);
@@ -1784,24 +1786,50 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
 
   useEffect(() => {
     if (ttsCurrentBookId !== bookId) {
+      lastTtsHighlightKeyRef.current = null;
+      pendingTtsHighlightScrollRef.current = false;
       void foliateRef.current?.setTTSHighlight(null);
       return;
     }
     if (ttsPlayState !== "playing" && ttsPlayState !== "paused" && ttsPlayState !== "loading") {
+      lastTtsHighlightKeyRef.current = null;
+      pendingTtsHighlightScrollRef.current = false;
       void foliateRef.current?.setTTSHighlight(null);
       return;
     }
     if (ttsSourceKind !== "page") {
+      lastTtsHighlightKeyRef.current = null;
+      pendingTtsHighlightScrollRef.current = false;
       void foliateRef.current?.setTTSHighlight(null);
       return;
     }
+    const cfi = currentTTSSegment?.cfi || ttsCurrentLocationCfi || null;
+    const highlightKey = cfi
+      ? `${bookId}:${ttsCurrentBookId}:${ttsCurrentChunkIndex}:${currentTTSSegment?.cfi || cfi}`
+      : null;
+    if (highlightKey && highlightKey !== lastTtsHighlightKeyRef.current) {
+      pendingTtsHighlightScrollRef.current = true;
+    }
+    lastTtsHighlightKeyRef.current = highlightKey;
+    const shouldScrollToSegment = pendingTtsHighlightScrollRef.current && !showTTS;
+    if (shouldScrollToSegment) pendingTtsHighlightScrollRef.current = false;
     void foliateRef.current?.setTTSHighlight(
-      currentTTSSegment?.cfi || null,
+      cfi,
       "rgba(96, 165, 250, 0.35)",
       currentTTSSegment?.text,
-      false,
+      shouldScrollToSegment,
     );
-  }, [bookId, currentTTSSegment?.cfi, currentTTSSegment?.text, ttsCurrentBookId, ttsPlayState, ttsSourceKind]);
+  }, [
+    bookId,
+    currentTTSSegment?.cfi,
+    currentTTSSegment?.text,
+    showTTS,
+    ttsCurrentBookId,
+    ttsCurrentChunkIndex,
+    ttsCurrentLocationCfi,
+    ttsPlayState,
+    ttsSourceKind,
+  ]);
 
   useEffect(() => {
     if (ttsCurrentBookId !== bookId) return;
@@ -2994,6 +3022,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
             bookId={bookId}
             chapterTitle={readerTab?.chapterTitle || ""}
             phase={storyteller.phase}
+            currentPageKey={storyteller.currentPageKey}
             pageLabel={storyteller.pageLabel}
             speechSegments={storyteller.speechSegments}
             isGeneratingScript={storyteller.isGeneratingScript}

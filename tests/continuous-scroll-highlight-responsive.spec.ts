@@ -249,9 +249,12 @@ test("Storyteller narrow floating panel wraps buttons and header pills cleanly, 
     }, { timeout: 8_000 }).toBeGreaterThan(0);
 
     await page.getByRole("button", { name: /Next sentence/i }).click();
+    await page.getByRole("button", { name: "Back to reading", exact: true }).click();
     await expect.poll(async () => (await getFxlMetrics(page))?.scrollTop ?? 0, { timeout: 8_000 }).toBeGreaterThan(80);
+    await page.getByRole("button", { name: "Text-to-Speech", exact: true }).click();
     await page.getByRole("button", { name: "Stop", exact: true }).click();
     await page.getByRole("button", { name: "Back to reading", exact: true }).click();
+    await page.mouse.move(640, 200);
 
     // 3. Reset scroll back to top, then verify Storyteller cue near page bottom auto-scrolls zoomed PDF into view
     await page.evaluate(() => {

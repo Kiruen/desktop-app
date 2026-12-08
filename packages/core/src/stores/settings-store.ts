@@ -3,6 +3,7 @@ import { getEndpointFetch } from "../ai/llm-provider";
 import { logAIEndpointDebug, summarizeDebugText } from "../ai/request-debug";
 import type { AIConfig, AIEndpoint, ReadSettings } from "../types";
 import type { TranslationConfig, TranslationTargetLang } from "../types/translation";
+import { getPlatformService } from "../services/platform";
 import {
   buildProviderModelsUrl,
   providerRequiresApiKey,
@@ -88,9 +89,20 @@ const defaultEndpoint: AIEndpoint = {
   modelsFetched: false,
 };
 
+const defaultChatGPTEndpoint: AIEndpoint = {
+  id: "chatgpt-plan",
+  name: "ChatGPT 计划额度",
+  provider: "chatgpt",
+  apiKey: "",
+  baseUrl: "https://api.openai.com",
+  useExactRequestUrl: false,
+  models: [],
+  modelsFetched: false,
+};
+
 const defaultAIConfig: AIConfig = {
-  endpoints: [defaultEndpoint],
-  activeEndpointId: "default",
+  endpoints: [defaultEndpoint, defaultChatGPTEndpoint],
+  activeEndpointId: defaultChatGPTEndpoint.id,
   activeModel: "",
   temperature: 0.7,
   maxTokens: 8192,
@@ -102,6 +114,19 @@ const defaultAIConfig: AIConfig = {
 
 function migrateSettingsState(state: SettingsState): SettingsState {
   let next = state;
+  if (!next.aiConfig.endpoints.some((endpoint) => endpoint.provider === "chatgpt")) {
+    const endpointIds = new Set(next.aiConfig.endpoints.map((endpoint) => endpoint.id));
+    let id = defaultChatGPTEndpoint.id;
+    let suffix = 1;
+    while (endpointIds.has(id)) id = `${defaultChatGPTEndpoint.id}-${suffix++}`;
+    next = {
+      ...next,
+      aiConfig: {
+        ...next.aiConfig,
+        endpoints: [...next.aiConfig.endpoints, { ...defaultChatGPTEndpoint, id }],
+      },
+    };
+  }
   if (next.aiConfig.maxTokens === 4096) {
     next = {
       ...next,
@@ -145,6 +170,13 @@ async function fetchModelsFromEndpoint(endpoint: AIEndpoint): Promise<string[]> 
   }
 
   switch (endpoint.provider) {
+    case "chatgpt": {
+      const fetchChatGPTModels = getPlatformService().fetchChatGPTModels;
+      if (!fetchChatGPTModels) {
+        throw new Error("ChatGPT 计划额度连接仅在桌面版提供。");
+      }
+      return fetchChatGPTModels();
+    }
     case "anthropic":
       return fetchAnthropicModels(endpoint);
     case "google":

@@ -13,6 +13,8 @@ export interface StorytellerPromptInput {
   pageLabel: string;
   currentText: string;
   hasPageImages?: boolean;
+  adjacentPageText?: string;
+  adjacentPageLabel?: string;
   upcomingText?: string;
   runningSummary?: string;
   recentNarrationTail?: string;
@@ -88,7 +90,7 @@ export function buildStorytellerPrompts(input: StorytellerPromptInput): {
     ),
     getLanguageInstruction(input.settings.narrationLanguage),
     ...(input.settings.promptPresets??[]).filter(p=>p.enabled&&p.text.trim()).map(p=>"读者风格偏好："+p.text.trim()),
-    "通读全页。开场逐字读出正文每一级标题，章名和小标题都要读，按原顺序。接着用一两句说清开头的事实。页眉页脚的书名、章名和页码一律跳过，也不描述它们。续页直接讲正文。保留有内容的图表与注释。用口语转述正文，禁止逐字照抄。正文不用Markdown或舞台指令。另起行：",
+    "通读全页。正文每一级标题逐字读出，按原顺序；开头用一两句交代事实。页眉页脚的书名、章名和页码跳过。续页直接讲正文，保留图表与注释。普通正文用口语转述，禁止逐字照抄整段；原文引语、引号内文字和书名号中的作品名必须完整读出。正文不用Markdown或舞台指令。另起行：",
     "---SUMMARY---",
     "40字内更新前情记忆",
     "---HOOK---",
@@ -116,10 +118,15 @@ export function buildStorytellerPrompts(input: StorytellerPromptInput): {
 
   if (input.hasPageImages) {
     parts.push(
-      `本页为图片画面，请消化内容后用说书口语重新讲述（禁止照念或逐字抄写原文，不要带括号英文注记或脚注符号）。${input.currentText.trim() ? `\n辅助文本：${input.currentText.trim()}` : ""}`,
+      `本页为图片画面，请用说书口语讲述（普通叙述不要逐句照念；图中的直接引语、引号内文字和书名号内作品名必须完整读出；不要带括号英文注记或脚注符号）。${input.currentText.trim() ? `\n辅助文本：${input.currentText.trim()}` : ""}`,
     );
   } else {
-    parts.push(`请根据以下本页原文，用口语重新讲给听众（禁止逐字照搬原文）：\n${input.currentText.trim() || "（无文字页/插画页）"}`);
+    parts.push(`请根据以下本页原文，用口语重新讲给听众（普通叙述避免逐字照搬；直接引语、引号内文字和书名号内作品名必须完整读出）：\n${input.currentText.trim() || "（无文字页/插画页）"}`);
+  }
+
+  if (input.adjacentPageText?.trim()) {
+    const label = input.adjacentPageLabel ? `（${input.adjacentPageLabel}）` : "";
+    parts.push(`紧邻下一页${label}上下文，仅用于理解本页衔接；讲稿仍只讲当前页，不提前完整讲下一页：\n${input.adjacentPageText.trim()}`);
   }
 
   if (hasUpcoming && input.upcomingText?.trim()) {

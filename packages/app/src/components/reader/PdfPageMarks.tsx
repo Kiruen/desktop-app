@@ -251,7 +251,12 @@ export function PdfPageMarks({
       {lines?.map((r,i)=><text key={"ocr"+i} data-ocr-line={[r.x, r.y, r.w, r.h].join(",")} x={r.x*1000} y={(r.y+r.h*.84)*1000} fontSize={r.h*1000} textLength={r.w*1000} lengthAdjust="spacingAndGlyphs" fill="transparent" style={{pointerEvents:tool?"none":"auto",userSelect:"text",cursor:"text"}}>{r.text}</text>)}
       {marks.filter((m) => m.page === index).map(m =>
         <g key={m.id} data-pdf-mark={m.id} data-selected={m.id === selected || undefined}
-          style={m.id === selected ? { filter: "drop-shadow(0 0 2px #168aff) drop-shadow(0 0 1px #168aff)" } : undefined}>
+          style={{
+            pointerEvents: tool ? "none" : "visiblePainted",
+            ...(m.id === selected ? { filter: "drop-shadow(0 0 2px #168aff) drop-shadow(0 0 1px #168aff)" } : {}),
+          }}
+          onPointerEnter={(event) => !tool && setHover({ id: m.id, x: event.clientX, y: event.clientY })}
+          onPointerLeave={() => setHover(previous => previous?.id === m.id ? null : previous)}>
           {shape(m)}
         </g>)}
       {preview && shape(preview)}

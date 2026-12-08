@@ -98,6 +98,13 @@ export interface IPlatformService {
   // ---- App info ----
   getAppVersion(): Promise<string>;
 
+  // ---- ChatGPT plan OAuth (desktop only) ----
+  signInChatGPT?(): Promise<{ connected: boolean; email?: string | null }>;
+  getChatGPTConnectionStatus?(): Promise<{ connected: boolean; email?: string | null }>;
+  disconnectChatGPT?(): Promise<void>;
+  getChatGPTAccessToken?(): Promise<string>;
+  fetchChatGPTModels?(): Promise<string[]>;
+
   // ---- Update (desktop only, mobile returns noop) ----
   checkUpdate?(): Promise<UpdateInfo | null>;
   installUpdate?(): Promise<void>;

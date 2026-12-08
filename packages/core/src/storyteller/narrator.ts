@@ -466,6 +466,8 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams, retry:
     .filter(line => !edgeLines.delete(marginKey(line))).join("\n").trim();
   const trimmedUpcoming = snapshot.upcomingText.trim().slice(0, MAX_UPCOMING_TEXT_CHARS);
   const hasPageImages = Boolean(snapshot.pageImages && snapshot.pageImages.length > 0);
+  const adjacentPageText = snapshot.adjacentPageText?.trim().slice(0, 1800) ?? "";
+  const requestImages = [...(snapshot.pageImages ?? []), ...(snapshot.adjacentPageImages ?? [])];
 
   const compactSource = compactRepeatedRows(trimmedCurrent);
   const recognized = !trimmedCurrent && !snapshot.scanRegions?.length ? snapshot.scanText?.join("\n").trim() : "";
@@ -491,6 +493,8 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams, retry:
     pageLabel: snapshot.pageLabel,
     currentText: snapshot.scanRegions?.length ? compactSource : numbered,
     hasPageImages,
+    adjacentPageText,
+    adjacentPageLabel: snapshot.adjacentPageLabel,
     upcomingText: "",
     runningSummary: memory?.runningSummary?.slice(0, MAX_SUMMARY_CHARS),
     recentNarrationTail: memory?.recentNarrationTail,
@@ -504,18 +508,21 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams, retry:
     experiment?.[3],
     recall ? "可选前文材料："+recall.text+"。只在讲到本页这句时考虑它："+recall.anchor+"。若它补足了听众此刻需要的原因、人物关系或具体做法，就在相关句中自然带出，句首另标[R]。如果只是同一大主题、重复常识或正文已转场，直接略去。" : "",
     teaser ? "可选后文材料："+teaser.text+"。本页最后的具体问题要能从这段后文得到新的解答，才可以留一句顺口的疑问，句首另标[T]。不泄露答案，不报页数，已经讲清楚就收住。" : "",
-    "页码与来源标记留给界面。正文内容必须用说书口语重新讲出，严禁照抄或逐字复读原文段落。语气随人物、材料和情境变化；别用主持人串场套语，别给平静的叙述硬添戏。",
+    "页码与来源标记留给界面。普通正文用说书口语转述，不逐字复读整段；原文中的直接引语、引号内文字和书名号内作品名必须完整读出，可按自然停顿分句。语气随人物、材料和情境变化；别用主持人串场套语，别给平静的叙述硬添戏。",
   ].filter(Boolean).join("\n");
   const otherLines = snapshot.unassignedLines?.join("\n").trim();
   const imageGuide = (snapshot.pageImages?.length ?? 0) > 1
     ? "\n首图是全页，后面的局部图依次从左到右、从上到下；重叠部分只读一次，来源编号以首图为准。" : "";
-  const sourcePrompt = basePrompt + imageGuide + (otherLines ? "\n画面补充文字：\n" + otherLines : "") + (listeningPrompt ? "\n"+listeningPrompt : "") + (snapshot.scanRegions?.length
-    ? "\n图左蓝色编号对应原文段落。每句前标来源编号，如[3]，用自己的话转述该段意思，不要直接复制原文句子；伏笔或无法定位标[0]。" +
+  const adjacentImageGuide = (snapshot.adjacentPageImages?.length ?? 0) > 0
+    ? `\n最后${snapshot.adjacentPageImages?.length}张附图是${snapshot.adjacentPageLabel || "紧邻下一页"}，只作上下文，当前讲稿仍只讲本页。`
+    : "";
+  const sourcePrompt = basePrompt + imageGuide + adjacentImageGuide + (otherLines ? "\n画面补充文字：\n" + otherLines : "") + (listeningPrompt ? "\n"+listeningPrompt : "") + (snapshot.scanRegions?.length
+    ? "\n图左蓝色编号对应原文段落。每句前标来源编号，如[3]。普通叙述用自己的话讲；原文引语、引号内文字和书名号中的作品名完整读出，不得略过；伏笔或无法定位标[0]。" +
       (snapshot.scanText?.some(Boolean) ? "\n段落索引：\n" + snapshot.scanText.map((text, i) =>
         text ? "[" + (i + 1) + "] " + text : "").filter(Boolean).join("\n") : "")
     : hasPageImages && !sourceBlocks.length
-    ? "\n每句前标注画面中对应段落的纵向百分比，如[y12-18]，用自己的话讲出该段内容；过渡或伏笔标[0]。"
-    : "\n每句前标来源编号，如[1]，用自己的话转述该段意思，不要直接复制原文；过渡或伏笔标[0]。");
+    ? "\n每句前标注画面中对应段落的纵向百分比，如[y12-18]。普通叙述用自己的话讲；图中原文引语、引号内文字和书名号作品名完整读出；过渡或伏笔标[0]。"
+    : "\n每句前标来源编号，如[1]。普通叙述用自己的话转述；原文引语、引号内文字和书名号作品名完整读出；过渡或伏笔标[0]。");
   // A comparison, demonstration or unexpected result often contains the evidence for a discovery.
   const biographicalFact = sourceBlocks.find(block => block.length <= 220 && (
     /出生|生于|原籍|出生地|was born|grew up/i.test(block) &&
@@ -540,11 +547,11 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams, retry:
     (biographicalFact ? "\n这段身世变化是本页主线之一，保留两个地点和它们分别指什么：" + biographicalFact : "") +
     (demonstration ? "\n讲清这个发现是通过什么对照得出的：" + demonstration : "") +
     (settings.persona === "custom" ? "\n读者要求：" + settings.customPersonaPrompt.trim() : "");
-  const humanMessage = hasPageImages
+  const humanMessage = requestImages.length > 0
     ? new HumanMessage({
         content: [
           { type: "text", text: userPrompt },
-          ...(snapshot.pageImages ?? []).map((url) => ({
+          ...requestImages.map((url) => ({
             type: "image_url" as const,
             image_url: { url },
           })),
@@ -560,6 +567,7 @@ function buildPreparedRequest(params: GenerateStorytellerNarrationParams, retry:
     recall, teaser,
     exercise: experiment?.[0] === "retrieval" ? recallQuestion(topic,chinese) : "",
     hasPageImages,
+    requestImages,
     messages: [new SystemMessage(systemPrompt), humanMessage],
   };
 }
@@ -598,12 +606,12 @@ async function streamStorytellerNarration(
   const promptPreview: StorytellerPromptPreview = {
     systemPrompt: prepared.systemPrompt,
     userPrompt: prepared.userPrompt,
-    imageCount: snapshot.pageImages?.length ?? 0,
-    imageBytesApprox: estimateImageBytes(snapshot.pageImages),
+    imageCount: prepared.requestImages.length,
+    imageBytesApprox: estimateImageBytes(prepared.requestImages),
     estimatedInputChars: prepared.systemPrompt.length + prepared.userPrompt.length,
     durationMs: 0,
-    pageImages: snapshot.pageImages,
-    imageGroup: snapshot.pageImages?.length ? crypto.randomUUID() : undefined,
+    pageImages: prepared.requestImages.length ? prepared.requestImages : undefined,
+    imageGroup: prepared.requestImages.length ? crypto.randomUUID() : undefined,
     fromCache: false,
   };
   params.onPrompt?.(promptPreview);
@@ -616,7 +624,7 @@ async function streamStorytellerNarration(
     const outputLimit = detailLevel(settings.condensation)[4];
     const stream = endpoint.provider === "ollama" && !endpoint.useExactRequestUrl
       ? ollamaNarration(endpoint, model, prepared.systemPrompt, prepared.userPrompt,
-          snapshot.pageImages, temperature, linked.signal, outputLimit, params.priority, params.onDispatched)
+          prepared.requestImages, temperature, linked.signal, outputLimit, params.priority, params.onDispatched)
       : await (await createChatModel(aiConfig, {
           temperature, deepThinking: false, maxTokens: outputLimit, streaming: true,
         })).stream(prepared.messages, { signal: linked.signal });

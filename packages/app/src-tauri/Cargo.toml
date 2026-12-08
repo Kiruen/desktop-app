@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.7.8"
+version = "0.7.9"
 description = "Desktop document reader and audio playback"
 edition = "2021"
 
@@ -26,7 +26,7 @@ anyhow = "1"
 serde_json = "1"
 tauri-plugin-websocket = "2"
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "sync", "time"] }
 sha2 = "0.10"
 local-ip-address = "0.6.10"
 axum = "0.8.8"
@@ -35,7 +35,12 @@ dashmap = "6.1.0"
 uuid = { version = "1.22.0", features = ["v4"] }
 base64 = "0.22.1"
 tauri-plugin-clipboard-manager = "2"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+jsonwebtoken = "9"
+url = "2"
+
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-single-instance = "2"

@@ -77,7 +77,7 @@ test("double-click edits the content and identity of all eight PDF markup types"
     const highlight = (await frame.locator("[data-pdf-mark]").first().boundingBox())!;
     const x = highlight.x + highlight.width / 2;
     const y = highlight.y + highlight.height / 2;
-    await page.mouse.move(x, y);
+    await highlight.hover();
     await expect(frame.getByRole("tooltip")).toContainText("修订 Highlight");
     await expect(frame.locator("body")).toHaveCSS("cursor", "default");
     await page.mouse.click(x, y);

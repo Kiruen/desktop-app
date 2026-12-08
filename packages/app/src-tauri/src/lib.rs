@@ -1,8 +1,13 @@
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+mod chatgpt_plan;
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[path = "chatgpt_plan_unsupported.rs"]
+mod chatgpt_plan;
 mod db;
 mod local_http;
 mod reading_agent;
-mod story_ocr;
 mod storage;
+mod story_ocr;
 mod sync;
 mod transfer;
 mod vector;
@@ -101,6 +106,7 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::new().build());
     builder
         .plugin(tauri_plugin_opener::init())
+        .manage(chatgpt_plan::ChatGptAuthState::default())
         .plugin(tauri_plugin_sql::Builder::new().build())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
@@ -131,6 +137,11 @@ pub fn run() {
             vector::vector_shutdown,
             reading_agent::reading_artifact,
             reading_agent::reading_codex,
+            chatgpt_plan::chatgpt_sign_in,
+            chatgpt_plan::chatgpt_connection_status,
+            chatgpt_plan::chatgpt_disconnect,
+            chatgpt_plan::chatgpt_get_access_token,
+            chatgpt_plan::chatgpt_list_models,
             story_ocr::recognize_story_lines,
             local_http::local_http_fetch,
             local_http::cancel_local_http,

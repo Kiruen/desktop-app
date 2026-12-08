@@ -77,6 +77,31 @@ function wrapTauriDatabase(tauriDb: any, normalizedPath: string): IDatabase {
 }
 
 export class TauriPlatformService implements IPlatformService {
+  async signInChatGPT(): Promise<{ connected: boolean; email?: string | null }> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<{ connected: boolean; email?: string | null }>("chatgpt_sign_in");
+  }
+
+  async getChatGPTConnectionStatus(): Promise<{ connected: boolean; email?: string | null }> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<{ connected: boolean; email?: string | null }>("chatgpt_connection_status");
+  }
+
+  async disconnectChatGPT(): Promise<void> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<void>("chatgpt_disconnect");
+  }
+
+  async getChatGPTAccessToken(): Promise<string> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<string>("chatgpt_get_access_token");
+  }
+
+  async fetchChatGPTModels(): Promise<string[]> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<string[]>("chatgpt_list_models");
+  }
+
   readonly platformType = "desktop" as const;
   readonly isMobile = false;
   readonly isDesktop = true;

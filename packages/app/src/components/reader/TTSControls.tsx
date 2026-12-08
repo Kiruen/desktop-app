@@ -265,7 +265,7 @@ export function TTSControls({ onClose, className }: TTSControlsProps) {
             {/* Stop */}
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={handleStop}>
+                <Button variant="ghost" size="icon" className="h-7 w-7" aria-label={t("common.stop")} onClick={handleStop}>
                   <Square className="h-3.5 w-3.5" />
                 </Button>
               </TooltipTrigger>

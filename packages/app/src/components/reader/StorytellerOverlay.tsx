@@ -5,6 +5,7 @@ import { usePlaybackHistory } from "@/lib/reader/playback-history";
 import {PromptManagement} from "../settings/PromptManagement";
 import {StoryGuide} from "./StoryGuide";
 import {StoryCache} from "./StoryCache";
+import { StorytellerRecallRail } from "./StorytellerRecallRail";
 import { listeningExperiments } from "@app/core/storyteller";
 import { KnowledgeNotes } from "./KnowledgeNotes";
 import { DETAIL_LEVELS, narrationCacheKey } from "@app/core/storyteller";
@@ -85,6 +86,7 @@ export interface StorytellerOverlayProps {
   bookId: string;
   chapterTitle?: string;
   phase: StorytellerPhase;
+  currentPageKey: string;
   pageLabel: string;
   speechSegments: string[];
   isGeneratingScript: boolean;
@@ -113,6 +115,7 @@ export function StorytellerOverlay({
   bookId,
   chapterTitle,
   phase,
+  currentPageKey,
   pageLabel,
   speechSegments,
   isGeneratingScript,
@@ -285,8 +288,26 @@ export function StorytellerOverlay({
 
   return (
     <TooltipProvider delayDuration={250}>
-      <div className="pointer-events-none absolute inset-2 bottom-10 z-[45]">
-      <div ref={panelRef} data-story-panel=""             onPointerDown={event => {
+      <div className="pointer-events-none absolute inset-2 bottom-10 z-[45]" onKeyDown={event => {
+        if ((event.key !== " " && event.code !== "Space") || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+        const target = event.target as HTMLElement;
+        if (target.isContentEditable || target.closest("input,textarea,select,[contenteditable=true],[role=dialog],[data-radix-popper-content-wrapper]")) return;
+        const button = target.closest("button");
+        if (button && !button.hasAttribute("data-space-toggle")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void onPlayPause();
+      }}>
+      <StorytellerRecallRail
+        key={bookId}
+        bookId={bookId}
+        pageKey={currentPageKey}
+        pageLabel={pageLabel}
+        currentSummary={memory?.lastPageKey === currentPageKey ? memory.runningSummary : undefined}
+        speechSegments={speechSegments}
+        zh={zh}
+      />
+      <div ref={panelRef} tabIndex={0} data-story-panel="" onPointerDown={event => {
               if (event.button !== 0 || !event.isPrimary) return;
               const target = event.target as Element;
               if (!target.closest("[data-panel-grip]") && (target.closest("[data-subtitle-text],button,input,select,textarea,[role=dialog],[data-radix-popper-content-wrapper]") || !target.closest("[data-drag-surface]"))) return;
@@ -300,14 +321,14 @@ export function StorytellerOverlay({
               setDragPosition(null);
             }}
             onLostPointerCapture={() => { drag.current = null; setDragPosition(null); }}
- className={cn("absolute flex max-h-full max-w-full flex-col items-center gap-1.5",
+ className={cn("absolute flex max-h-full max-w-full flex-col items-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-500",
         settings.panelCollapsed ? (miniSubtitle ? "w-[min(27rem,100%)]" : "w-max") : "w-[min(48rem,100%)]")}
         style={{ width: settings.panelCollapsed ? undefined : `min(100%, ${Math.max(18, 48 * subtitleScale)}rem)`, left: position.x * 100 + "%", top: position.y * 100 + "%",
           transform: "translate(" + (-position.x * 100) + "%," + (-position.y * 100) + "%)",
           opacity: settings.panelOpacity }}>
         <div data-drag-surface="" className={cn("touch-none pointer-events-auto border border-border/60 bg-background/95 px-2 py-0.5 text-xs shadow", miniSubtitle ? "w-full rounded-2xl" : "rounded-2xl")}>
           <div className="flex flex-wrap items-center justify-center gap-1">
-          <button data-panel-grip="" type="button" aria-label={t("storyteller.movePanel")} title={t("storyteller.movePanel")}
+          <button data-panel-grip="" data-space-toggle="" type="button" aria-label={t("storyteller.movePanel")} title={t("storyteller.movePanel")}
             className="touch-none cursor-grab rounded p-1 active:cursor-grabbing"
             onKeyDown={event => {
               const offset = { ArrowLeft: [-0.05,0], ArrowRight: [0.05,0], ArrowUp: [0,-0.05], ArrowDown: [0,0.05] }[event.key];
@@ -1246,6 +1267,19 @@ function StorytellerSettingsPanel({
             checked={settings.preferDoublePageSpread}
             onCheckedChange={(checked) => onUpdate({ preferDoublePageSpread: checked })}
           />
+        </div>
+        <div className="space-y-1">
+          <label className="flex items-center justify-between gap-2 text-xs text-foreground">
+            <span>{i18n.language.startsWith("zh") ? "跨页重叠上下文" : "Overlapping page context"}</span>
+            <Switch
+              aria-label={i18n.language.startsWith("zh") ? "跨页重叠上下文" : "Overlapping page context"}
+              checked={settings.crossPageOverlap}
+              onCheckedChange={(checked) => onUpdate({ crossPageOverlap: checked })}
+            />
+          </label>
+          <p className="text-[10px] leading-relaxed text-muted-foreground">
+            {i18n.language.startsWith("zh") ? "将当前页和下一页一起交给模型衔接；讲稿仍只讲当前页。" : "Send this page and the next page for context; narration still covers only this page."}
+          </p>
         </div>
         <div className="flex items-center justify-between">
           <span className="text-xs text-foreground">{t("storyteller.showSubtitles")}</span>

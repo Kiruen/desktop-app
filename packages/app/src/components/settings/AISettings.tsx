@@ -21,7 +21,7 @@ import {
   providerRequiresApiKey,
   providerSupportsExactRequestUrl,
 } from "@app/core/utils";
-import { AlertCircle, CheckCircle2, Copy, Loader2, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, Copy, Loader2, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -36,6 +36,7 @@ function useProviderOptions(): { value: AIProviderType; label: string }[] {
   return useMemo(
     () => [
       { value: "openai", label: "OpenAI" },
+      { value: "chatgpt", label: "ChatGPT 计划额度" },
       { value: "atlascloud", label: "Atlas Cloud" },
       { value: "anthropic", label: "Anthropic" },
       { value: "google", label: "Google Gemini" },
@@ -50,6 +51,92 @@ function useProviderOptions(): { value: AIProviderType; label: string }[] {
       { value: "custom", label: t("settings.ai_provider_custom") },
     ],
     [t],
+  );
+}
+
+function ChatGPTPlanConnection({ onConnected }: { onConnected?: () => Promise<void> | void }) {
+  const { t } = useTranslation();
+  const [status, setStatus] = useState<{ connected: boolean; email?: string | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const refreshStatus = useCallback(async () => {
+    const getStatus = getPlatformService().getChatGPTConnectionStatus;
+    if (!getStatus) {
+      setStatus({ connected: false });
+      return;
+    }
+    setStatus(await getStatus());
+  }, []);
+
+  useEffect(() => {
+    void refreshStatus().catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error(message);
+    });
+  }, [refreshStatus]);
+
+  const handleConnect = useCallback(async () => {
+    const signIn = getPlatformService().signInChatGPT;
+    if (!signIn) {
+      toast.error(t("settings.chatgptDesktopOnly", "ChatGPT 计划额度连接仅在桌面版提供。"));
+      return;
+    }
+    setBusy(true);
+    try {
+      await signIn();
+      await refreshStatus();
+      await onConnected?.();
+      toast.success(t("settings.chatgptConnected", "ChatGPT 计划额度已连接"));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }, [onConnected, refreshStatus, t]);
+
+  const handleDisconnect = useCallback(async () => {
+    const disconnect = getPlatformService().disconnectChatGPT;
+    if (!disconnect) return;
+    setBusy(true);
+    try {
+      await disconnect();
+      await refreshStatus();
+      toast.success(t("settings.chatgptDisconnected", "已断开 ChatGPT 连接"));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }, [refreshStatus, t]);
+
+  return (
+    <div className="space-y-2 rounded-md border border-border/60 bg-background/60 p-3">
+      <div className="text-xs font-medium text-foreground">
+        {status?.connected
+          ? t("settings.chatgptConnectedAs", "已连接 ChatGPT 计划额度")
+          : t("settings.chatgptConnectTitle", "连接 ChatGPT 计划额度")}
+        {status?.email ? <span className="ml-1 text-muted-foreground">· {status.email}</span> : null}
+      </div>
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        {t(
+          "settings.chatgptPlanUsageHint",
+          "在系统浏览器中授权后，Reader 会通过官方 Responses API 使用该账号的 ChatGPT 计划额度。不会使用 Platform API key 余额。",
+        )}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" size="sm" className="h-7 text-xs" onClick={() => void handleConnect()} disabled={busy}>
+          {busy ? <Loader2 className="mr-1.5 h-3 w-3 animate-spin" /> : null}
+          {status?.connected
+            ? t("settings.chatgptReconnect", "重新授权")
+            : t("settings.chatgptSignIn", "使用 ChatGPT 登录")}
+        </Button>
+        {status?.connected && (
+          <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={() => void handleDisconnect()} disabled={busy}>
+            {t("settings.chatgptDisconnect", "断开连接")}
+          </Button>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -100,20 +187,43 @@ function ModelSearchableList({
             return (
               <div
                 key={m}
-                className={`flex items-center justify-between px-2.5 py-1.5 text-xs border-b last:border-b-0 cursor-pointer hover:bg-muted/50 transition-colors ${isActive ? "bg-primary/5" : ""}`}
+                className={`flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs border-b last:border-b-0 cursor-pointer transition-colors ${
+                  isActive
+                    ? "bg-amber-500/12 border-l-2 border-l-amber-500 hover:bg-amber-500/15"
+                    : "hover:bg-muted/50"
+                }`}
                 onClick={() => onSelect(m)}
-                onKeyDown={() => {}}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelect(m);
+                  }
+                }}
                 role="button"
+                aria-pressed={isActive}
                 tabIndex={0}
               >
-                <span
-                  className={`truncate ${isActive ? "text-primary font-medium" : "text-foreground"}`}
-                >
-                  {m}
-                </span>
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  {isActive ? (
+                    <Check className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                  ) : (
+                    <span className="h-3.5 w-3.5 shrink-0 rounded-full border border-muted-foreground/40" />
+                  )}
+                  <span
+                    className={`truncate ${isActive ? "font-semibold text-foreground" : "text-foreground/85"}`}
+                  >
+                    {m}
+                  </span>
+                  {isActive && (
+                    <span className="shrink-0 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                      {t("settings.ai_inUse", "当前使用")}
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
-                  className="ml-2 text-muted-foreground hover:text-destructive transition-colors shrink-0"
+                  aria-label={t("common.remove", "移除")}
+                  className="ml-1 text-muted-foreground hover:text-destructive transition-colors shrink-0"
                   onClick={(e) => {
                     e.stopPropagation();
                     onRemove(m);
@@ -151,7 +261,7 @@ function EndpointCard({
   activeModel?: string;
   onUpdate: (id: string, updates: Partial<AIEndpoint>) => void;
   onRemove: (id: string) => void;
-  onFetchModels: (id: string) => void;
+  onFetchModels: (id: string) => Promise<void> | void;
   onSetActive: (id: string) => void;
   onSetActiveModel: (model: string) => void;
   onToggleExpand: () => void;
@@ -230,7 +340,13 @@ function EndpointCard({
       );
     } catch (err) {
       setTestState("error");
-      setTestMessage(err instanceof Error ? err.message : t("settings.ai_testFailed"));
+      setTestMessage(
+        err instanceof Error
+          ? err.message
+          : typeof err === "string"
+            ? err
+            : t("settings.ai_testFailed"),
+      );
     }
   }, [endpoint, t, testModel, isActive, activeModel]);
 
@@ -353,8 +469,12 @@ function EndpointCard({
             </Select>
           </div>
 
+          {endpoint.provider === "chatgpt" && (
+            <ChatGPTPlanConnection onConnected={() => onFetchModels(endpoint.id)} />
+          )}
+
           {/* API Key */}
-          <div>
+          {endpoint.provider !== "chatgpt" && <div>
             <label
               htmlFor={`apiKey-${endpoint.id}`}
               className="mb-1 block text-xs text-muted-foreground"
@@ -370,10 +490,10 @@ function EndpointCard({
               }
               className="h-8 text-sm"
             />
-          </div>
+          </div>}
 
           {/* Base URL */}
-          <div>
+          {endpoint.provider !== "chatgpt" && <div>
             <label
               htmlFor={`baseUrl-${endpoint.id}`}
               className="mb-1 block text-xs text-muted-foreground"
@@ -470,7 +590,7 @@ function EndpointCard({
                 </Select>
               </div>
             </div>
-          </div>
+          </div>}
 
           {/* Fetch models */}
           <div className="space-y-2">
@@ -608,7 +728,7 @@ export function AISettings() {
   } = useSettingsStore();
 
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>("chatgpt-plan");
 
   const activeEndpoint = aiConfig.endpoints.find((ep) => ep.id === aiConfig.activeEndpointId);
 
@@ -643,7 +763,13 @@ export function AISettings() {
           setActiveModel(models[0]);
         }
       } catch (err) {
-        setFetchError(err instanceof Error ? err.message : "Failed to fetch models");
+        setFetchError(
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+              ? err
+              : "Failed to fetch models",
+        );
       }
     },
     [fetchModels, aiConfig.activeModel, setActiveEndpoint, setActiveModel],

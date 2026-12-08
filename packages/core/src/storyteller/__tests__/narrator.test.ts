@@ -32,6 +32,7 @@ describe("storyteller prompt, cache & narrator", () => {
       customPersonaPrompt: "unused"})).toBe(scope({}));
     expect(scope({imageQuality: "high"})).not.toBe(scope({}));
     expect(scope({perspective: "third"})).not.toBe(scope({}));
+    expect(scope({crossPageOverlap: true})).not.toBe(scope({}));
     expect(scope({foreshadowing: "off", spoilerHorizonPages: 1})).toBe(scope({foreshadowing: "off", spoilerHorizonPages: 5}));
     expect(scope({pageInputMode: "image", imageQuality: "high"})).not.toBe(scope({pageInputMode: "image"}));
   });
@@ -45,7 +46,9 @@ describe("storyteller prompt, cache & narrator", () => {
       bookTitle: "小王子",
       chapterTitle: "第一章",
       pageLabel: "第 3 页",
-      currentText: "狐狸走过来说：如果你驯服了我，我们就会彼此需要。",
+      currentText: "狐狸走过来说：“如果你驯服了我，我们就会彼此需要。”《小王子》记下了这句话。",
+      adjacentPageText: "玫瑰在小王子的星球上等着他回来。",
+      adjacentPageLabel: "第 4 页",
       upcomingText: "第二天小王子又回到麦田边，狐狸告诉了他一个关于玫瑰的秘密。",
       runningSummary: "小王子离开了自己的星球，来到地球寻找朋友。",
       recentNarrationTail: "于是，小王子坐了下来，静静看着眼前的麦田。",
@@ -60,15 +63,19 @@ describe("storyteller prompt, cache & narrator", () => {
     });
 
     expect(systemPrompt.length).toBeLessThan(320);
-    expect(systemPrompt).toContain("章名和小标题都要读，按原顺序");
-    expect(systemPrompt).toContain("页眉页脚的书名、章名和页码一律跳过");
+    expect(systemPrompt).toContain("正文每一级标题逐字读出，按原顺序");
+    expect(systemPrompt).toContain("页眉页脚的书名、章名和页码跳过");
     expect(systemPrompt).toContain("禁止逐字照抄");
+    expect(systemPrompt).toContain("引号内文字和书名号中的作品名必须完整读出");
     expect(systemPrompt).toContain("睡前伴读者");
     expect(systemPrompt).toContain("---SUMMARY---");
     expect(userPrompt).toContain("小王子离开了自己的星球");
     expect(userPrompt).toContain("于是，小王子坐了下来");
-    expect(userPrompt).toContain("狐狸走过来说");
+    expect(userPrompt).toContain("狐狸走过来说：“如果你驯服了我，我们就会彼此需要。”");
+    expect(userPrompt).toContain("《小王子》记下了这句话");
     expect(userPrompt).toContain("玫瑰的秘密");
+    expect(userPrompt).toContain("紧邻下一页（第 4 页）上下文");
+    expect(userPrompt).toContain("玫瑰在小王子的星球上等着他回来");
   });
 
   it("omits upcoming text when foreshadowing is off and supports image mode prompt", () => {
@@ -77,6 +84,8 @@ describe("storyteller prompt, cache & narrator", () => {
       pageLabel: "第 1 页",
       currentText: "",
       hasPageImages: true,
+      adjacentPageText: "下一页的故事继续发展。",
+      adjacentPageLabel: "第 2 页",
       upcomingText: "后文大剧透",
       settings: {
         ...DEFAULT_STORYTELLER_SETTINGS,
@@ -87,6 +96,8 @@ describe("storyteller prompt, cache & narrator", () => {
     expect(systemPrompt).toContain("不提后续内容");
     expect(systemPrompt).toContain("续页直接讲正文");
     expect(userPrompt).toContain("图片画面");
+    expect(userPrompt).toContain("引号内文字和书名号内作品名必须完整读出");
+    expect(userPrompt).toContain("下一页的故事继续发展");
     expect(userPrompt).not.toContain("后文大剧透");
   });
 

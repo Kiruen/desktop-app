@@ -16,7 +16,6 @@ import {
   extractNarrationTail,
   narrationCacheKey,
   narrationCues,
-  generateStorytellerNarration,
   generateStorytellerNarrationStream,
   splitStorytellerSpeech,
 } from "@app/core/storyteller";
@@ -35,6 +34,18 @@ interface UseStorytellerOptions {
 }
 
 type NarrationSelection = Pick<BookSelection, "text" | "pdf">;
+
+interface InFlightPrefetch {
+  controller: AbortController;
+  claimed: boolean;
+  resultPromise: Promise<StorytellerNarrationResult>;
+  promptPreview?: StorytellerPromptPreview;
+  partialScript: string;
+  firstSentence?: { text: string; cue?: StorySourceCue | null };
+  onPrompt?: (preview: StorytellerPromptPreview) => void;
+  onScriptStream?: (partial: string) => void;
+  onFirstSentence?: (firstSentence: string, cue?: StorySourceCue | null) => void;
+}
 
 function findSelectedSentence(selection: NarrationSelection, cues: Array<StorySourceCue | null>, segments: string[]) {
   const box = selection.pdf?.boxes[0];
@@ -163,7 +174,8 @@ export function useStoryteller({
   const activeAbortRef = useRef<AbortController | null>(null);
   const prefetchAbortRef = useRef<AbortController | null>(null);
   const currentSnapshotRef = useRef<StorytellerPageSnapshot | null>(null);
-  const inFlightPrefetchRef = useRef<Map<string, Promise<StorytellerCachedPage | null>>>(new Map());
+  const sourceHighlightZoomRef = useRef(viewSettings.fixedLayoutZoom ?? 1);
+  const inFlightPrefetchRef = useRef<Map<string, InFlightPrefetch>>(new Map());
   const pendingRelocateResolverRef = useRef<(() => void) | null>(null);
   const pendingRelocateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const turnDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -192,11 +204,35 @@ export function useStoryteller({
     const snapshot = currentSnapshotRef.current;
     const cue = isOpen && settings.highlightSource && (phase === "playing" || phase === "paused")
       ? sourceCues[spokenOffset + ttsCurrentChunkIndex] : null;
+    const zoom = viewSettings.fixedLayoutZoom ?? 1;
+    const zoomChanged = sourceHighlightZoomRef.current !== zoom;
+    sourceHighlightZoomRef.current = zoom;
+    if (zoomChanged) {
+      const frame = requestAnimationFrame(() => viewer?.highlightStorySource(snapshot?.sectionIndex ?? -1, cue));
+      return () => {
+        cancelAnimationFrame(frame);
+        viewer?.highlightStorySource(-1, null);
+      };
+    }
     viewer?.highlightStorySource(snapshot?.sectionIndex ?? -1, cue);
     return () => viewer?.highlightStorySource(-1, null);
-  }, [isOpen, settings.highlightSource, phase, sourceCues, spokenOffset, ttsCurrentChunkIndex, foliateRef, currentPageKey]);
+  }, [isOpen, settings.highlightSource, phase, sourceCues, spokenOffset, ttsCurrentChunkIndex, foliateRef, currentPageKey, viewSettings.fixedLayoutZoom]);
 
-  const cancelTimersAndRequests = useCallback(() => {
+  const abortUnclaimedPrefetches = useCallback((preservePageKey?: string) => {
+    const preserved = preservePageKey ? inFlightPrefetchRef.current.get(preservePageKey) : undefined;
+    if (preserved) preserved.claimed = true;
+    prefetchAbortRef.current?.abort();
+    prefetchAbortRef.current = null;
+    for (const [key, item] of inFlightPrefetchRef.current.entries()) {
+      if (key !== preservePageKey) item.controller.abort();
+    }
+    inFlightPrefetchRef.current.clear();
+    if (preservePageKey && preserved) {
+      inFlightPrefetchRef.current.set(preservePageKey, preserved);
+    }
+  }, []);
+
+  const cancelTimersAndRequests = useCallback((preservePageKey?: string) => {
     if (turnDelayTimerRef.current) {
       clearTimeout(turnDelayTimerRef.current);
       turnDelayTimerRef.current = null;
@@ -211,23 +247,20 @@ export function useStoryteller({
     }
     activeAbortRef.current?.abort();
     activeAbortRef.current = null;
-    prefetchAbortRef.current?.abort();
-    prefetchAbortRef.current = null;
-    inFlightPrefetchRef.current.clear();
+    abortUnclaimedPrefetches(preservePageKey);
     setIsPrefetchingNext(false);
     setIsGeneratingScript(false);
-  }, []);
+  }, [abortUnclaimedPrefetches]);
 
   useEffect(() => useStorytellerStore.subscribe((next, previous) => {
     if (next.settings === previous.settings) return;
     const changed = narrationCacheKey(bookId, next.settings) !== narrationCacheKey(bookId, previous.settings);
     if (changed || next.settings.prefetchNextPage !== previous.settings.prefetchNextPage ||
         next.settings.prefetchCount !== previous.settings.prefetchCount) {
-      prefetchAbortRef.current?.abort();
-      inFlightPrefetchRef.current.clear();
+      abortUnclaimedPrefetches();
       setPrefetchedAheadCount(0);
     }
-  }), [bookId]);
+  }), [abortUnclaimedPrefetches, bookId]);
 
   const waitForRelocateAndSettle = useCallback(async () => {
     await new Promise<void>((resolve) => {
@@ -332,6 +365,7 @@ export function useStoryteller({
               settings.listening.teaser && settings.foreshadowing !== "off"
                 ? settings.spoilerHorizonPages
                 : 0,
+            crossPageOverlap: settings.crossPageOverlap,
             pageInputMode: settings.pageInputMode,
             imageQuality: settings.imageQuality,
             signal: requestSignal,
@@ -376,9 +410,6 @@ export function useStoryteller({
 
       try {
         const offsets = Array.from({ length: count }, (_, i) => i + 1);
-        if (currentSnapshot.pageKey.startsWith("fixed:")) {
-          offsets.push(...offsets.map((offset) => -offset).reverse());
-        }
         const warmFirstSentence = async (script: string) => {
           const config = useTTSStore.getState().config;
           const first = splitStorytellerSpeech(script)[0];
@@ -407,6 +438,7 @@ export function useStoryteller({
             signal: controller.signal,
             recallPages: currentSettings.listening.recall ? 3 : 0,
             lookaheadPages: !currentSettings.listening.teaser || currentSettings.foreshadowing === "off" ? 0 : currentSettings.spoilerHorizonPages,
+            crossPageOverlap: currentSettings.crossPageOverlap,
             spreadOffset: offset,
             sectionIndex: currentSnapshot.pageKey.startsWith("fixed:") ? sectionIndex : undefined,
             pageInputMode: currentSettings.pageInputMode,
@@ -417,7 +449,7 @@ export function useStoryteller({
             break;
           }
 
-          if (aheadSnapshot.pageImages?.length && !useAgent.getState().images) continue;
+          if ((aheadSnapshot.pageImages?.length || aheadSnapshot.adjacentPageImages?.length) && !useAgent.getState().images) continue;
 
           const existing = useStorytellerStore
             .getState()
@@ -443,27 +475,53 @@ export function useStoryteller({
           };
 
           const aiConfig = useSettingsStore.getState().aiConfig;
-          const promise = generateStorytellerNarration({
+          const itemController = new AbortController();
+          const entry: InFlightPrefetch = {
+            controller: itemController,
+            claimed: false,
+            partialScript: "",
+            resultPromise: Promise.resolve(null as unknown as StorytellerNarrationResult),
+          };
+          const onLoopAbort = () => {
+            if (!entry.claimed) itemController.abort(controller.signal.reason);
+          };
+          controller.signal.addEventListener("abort", onLoopAbort, { once: true });
+
+          entry.resultPromise = generateStorytellerNarrationStream({
             priority: "background",
             aiConfig,
             bookTitle,
             snapshot: withEarlierSources(cacheKey,aheadSnapshot),
             memory: offset > 0 ? anticipatedMemory : memoryBefore(cacheKey, sectionIndex),
             settings: currentSettings,
-            signal: controller.signal,
-          })
+            signal: itemController.signal,
+            onPrompt: (preview) => {
+              entry.promptPreview = preview;
+              entry.onPrompt?.(preview);
+            },
+            onScriptStream: (partial) => {
+              entry.partialScript = partial;
+              entry.onScriptStream?.(partial);
+            },
+            onFirstSentence: (firstSentence, cue) => {
+              if (!entry.firstSentence) entry.firstSentence = { text: firstSentence, cue };
+              entry.onFirstSentence?.(firstSentence, cue);
+            },
+          }).finally(() => {
+            controller.signal.removeEventListener("abort", onLoopAbort);
+          });
+
+          inFlightPrefetchRef.current.set(aheadSnapshot.pageKey, entry);
+          const generated = await entry.resultPromise
             .then((res) => {
               const cached = toCachedPage(res);
-              if (!controller.signal.aborted && gen === sessionGenRef.current) {
+              if (!itemController.signal.aborted && !entry.claimed && gen === sessionGenRef.current) {
                 saveCachedPage(cacheKey, cached);
               }
               return cached;
             })
             .catch(() => null);
-
-          inFlightPrefetchRef.current.set(aheadSnapshot.pageKey, promise);
-          const generated = await promise;
-          if (inFlightPrefetchRef.current.get(aheadSnapshot.pageKey) === promise) {
+          if (inFlightPrefetchRef.current.get(aheadSnapshot.pageKey) === entry && !entry.claimed) {
             inFlightPrefetchRef.current.delete(aheadSnapshot.pageKey);
           }
 
@@ -578,13 +636,14 @@ export function useStoryteller({
 
       // 1. Check persistent cache first (unless explicitly cleared/forced)
       let cached: StorytellerCachedPage | null = null;
+      let claimedInFlight: InFlightPrefetch | undefined;
       if (!options?.forceRegenerate) {
         cached = options?.cached ?? getCachedPage(cacheKey, snapshot.pageKey);
         if (!cached) {
-          const inFlight = inFlightPrefetchRef.current.get(snapshot.pageKey);
-          if (inFlight) {
-            setPhase("preparing");
-            cached = await inFlight;
+          claimedInFlight = inFlightPrefetchRef.current.get(snapshot.pageKey);
+          if (claimedInFlight) {
+            claimedInFlight.claimed = true;
+            inFlightPrefetchRef.current.delete(snapshot.pageKey);
           }
         }
       }
@@ -592,9 +651,9 @@ export function useStoryteller({
       if (gen !== sessionGenRef.current || !isOpenRef.current) return;
 
       if (!cached) {
-        // A jump may land outside the prefetch window. Give this page the model immediately.
-        prefetchAbortRef.current?.abort();
-        inFlightPrefetchRef.current.clear();
+        // A jump may land outside the prefetch window. Give this page the model immediately,
+        // while keeping any claimed in-flight stream for this exact page alive.
+        abortUnclaimedPrefetches();
       }
 
       observe({cacheHit: !!cached});
@@ -667,56 +726,80 @@ export function useStoryteller({
       };
 
       try {
-        const streamPromise = generateStorytellerNarrationStream({
-          aiConfig,
-          bookTitle,
-          snapshot: withEarlierSources(cacheKey,snapshot),
-          memory,
-          settings: currentSettings,
-          signal: controller.signal,
-          onPrompt: (preview) => {
-            if (gen === sessionGenRef.current) setPromptPreview(preview);
-          },
-          onScriptStream: (partial) => {
-            if (gen !== sessionGenRef.current || !isOpenRef.current) return;
-            const liveSegs = splitStorytellerSpeech(partial);
-            if (liveSegs.length > 0) {
-              if (!firstTextShown) {
-                firstTextShown = true;
-                observe({firstTextMs: Math.round(performance.now() - traceRef.current.started)});
-              }
-              setSpeechSegments(liveSegs);
+        const handlePrompt = (preview: StorytellerPromptPreview) => {
+          if (gen === sessionGenRef.current) setPromptPreview(preview);
+        };
+        const handleScriptStream = (partial: string) => {
+          if (gen !== sessionGenRef.current || !isOpenRef.current) return;
+          const liveSegs = splitStorytellerSpeech(partial);
+          if (liveSegs.length > 0) {
+            if (!firstTextShown) {
+              firstTextShown = true;
+              observe({firstTextMs: Math.round(performance.now() - traceRef.current.started)});
             }
-          },
-          onDispatched: (queuedMs) => {
-            if (gen === sessionGenRef.current) observe({queuedMs});
-          },
-          onFirstSentence: (firstSentence, cue) => {
-            if (gen !== sessionGenRef.current || !isOpenRef.current || earlyPlaybackStarted || options?.selection) return;
-            observe({firstSentenceMs: Math.round(performance.now() - traceRef.current.started)});
-            earlyPlaybackStarted = true;
-            setSourceCues([cue ?? null]);
-            setPhase("playing");
-            ownsTTSRef.current = true;
-            ttsSetCurrentBook(bookTitle, snapshot.chapterTitle || snapshot.pageLabel, bookId);
+            setSpeechSegments(liveSegs);
+          }
+        };
+        const handleFirstSentence = (firstSentence: string, cue?: StorySourceCue | null) => {
+          if (gen !== sessionGenRef.current || !isOpenRef.current || earlyPlaybackStarted || options?.selection) return;
+          observe({firstSentenceMs: Math.round(performance.now() - traceRef.current.started)});
+          earlyPlaybackStarted = true;
+          setSourceCues([cue ?? null]);
+          setPhase("playing");
+          ownsTTSRef.current = true;
+          ttsSetCurrentBook(bookTitle, snapshot.chapterTitle || snapshot.pageLabel, bookId);
 
-            ttsSetOnEnd(() => {
-              if (gen !== sessionGenRef.current || !isOpenRef.current) return;
-              firstSentenceDone = true;
-              if (streamCompleted && finalResult) {
+          ttsSetOnEnd(() => {
+            if (gen !== sessionGenRef.current || !isOpenRef.current) return;
+            firstSentenceDone = true;
+            if (streamCompleted && finalResult) {
+              playRemainingOrAdvance(finalResult);
+            } else {
+              // First sentence finished slightly before stream completed — wait seamlessly
+              setPhase("preparing");
+              streamState.pendingResolve = () => {
+                if (gen !== sessionGenRef.current || !isOpenRef.current || !finalResult) return;
                 playRemainingOrAdvance(finalResult);
-              } else {
-                // First sentence finished slightly before stream completed — wait seamlessly
-                setPhase("preparing");
-                streamState.pendingResolve = () => {
-                  if (gen !== sessionGenRef.current || !isOpenRef.current || !finalResult) return;
-                  playRemainingOrAdvance(finalResult);
-                };
-              }
-            });
-            ttsPlay([firstSentence]);
-          },
-        });
+              };
+            }
+          });
+          ttsPlay([firstSentence]);
+        };
+
+        let streamPromise: Promise<StorytellerNarrationResult>;
+        if (claimedInFlight && !claimedInFlight.controller.signal.aborted) {
+          const onForegroundAbort = () => claimedInFlight.controller.abort(controller.signal.reason);
+          controller.signal.addEventListener("abort", onForegroundAbort, { once: true });
+          claimedInFlight.onPrompt = handlePrompt;
+          claimedInFlight.onScriptStream = handleScriptStream;
+          claimedInFlight.onFirstSentence = handleFirstSentence;
+          if (claimedInFlight.promptPreview) handlePrompt(claimedInFlight.promptPreview);
+          if (claimedInFlight.partialScript) handleScriptStream(claimedInFlight.partialScript);
+          if (claimedInFlight.firstSentence) {
+            handleFirstSentence(claimedInFlight.firstSentence.text, claimedInFlight.firstSentence.cue);
+          }
+          streamPromise = claimedInFlight.resultPromise.finally(() => {
+            controller.signal.removeEventListener("abort", onForegroundAbort);
+            claimedInFlight.onPrompt = undefined;
+            claimedInFlight.onScriptStream = undefined;
+            claimedInFlight.onFirstSentence = undefined;
+          });
+        } else {
+          streamPromise = generateStorytellerNarrationStream({
+            aiConfig,
+            bookTitle,
+            snapshot: withEarlierSources(cacheKey,snapshot),
+            memory,
+            settings: currentSettings,
+            signal: controller.signal,
+            onPrompt: handlePrompt,
+            onScriptStream: handleScriptStream,
+            onDispatched: (queuedMs) => {
+              if (gen === sessionGenRef.current) observe({queuedMs});
+            },
+            onFirstSentence: handleFirstSentence,
+          });
+        }
 
         finalResult = await streamPromise;
         streamCompleted = true;
@@ -774,6 +857,7 @@ export function useStoryteller({
       }
     },
     [
+      abortUnclaimedPrefetches,
       advanceToNextPage,
       cacheKey,
       bookId,
@@ -801,7 +885,10 @@ export function useStoryteller({
       if (!viewer) return;
       const gen = ++sessionGenRef.current;
       pausedLocation.current = null;
-      cancelTimersAndRequests();
+      const fixedHint = viewer.getFixedPage();
+      const targetIndex = fixedHint && fixedHint.count > 0 ? (options?.sectionIndex ?? fixedHint.index) : undefined;
+      const preserveKey = !options?.forceRegenerate && targetIndex !== undefined ? `fixed:${targetIndex}` : undefined;
+      cancelTimersAndRequests(preserveKey);
       if (ownsTTSRef.current) {
         ttsSetOnEnd(null);
         ttsStop();
@@ -809,9 +896,7 @@ export function useStoryteller({
       }
       beginTrace();
       currentSnapshotRef.current = null;
-      const fixedHint = viewer.getFixedPage();
-      if (fixedHint && fixedHint.count > 0) {
-        const targetIndex = options?.sectionIndex ?? fixedHint.index;
+      if (fixedHint && fixedHint.count > 0 && targetIndex !== undefined) {
         if (targetIndex >= 0 && targetIndex < fixedHint.count) {
           setPageLabel(`${targetIndex + 1} / ${fixedHint.count}`);
         }
@@ -979,7 +1064,7 @@ export function useStoryteller({
         return;
       }
       const gen = ++sessionGenRef.current;
-      cancelTimersAndRequests();
+      cancelTimersAndRequests(fixed ? `fixed:${target}` : undefined);
       if (ownsTTSRef.current) {
         ttsSetOnEnd(null);
         ttsStop();

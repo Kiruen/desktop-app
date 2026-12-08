@@ -1,8 +1,9 @@
 import { ollamaRequest } from "./ollama";
 import type { AIEndpoint } from "../types";
+import { getPlatformService } from "../services/platform";
 import { getDefaultBaseUrl, providerRequiresApiKey } from "../utils";
 import { logAIEndpointDebug, summarizeDebugText } from "./request-debug";
-import { getEndpointFetch } from "./llm-provider";
+import { createChatModelFromEndpoint, getEndpointFetch } from "./llm-provider";
 import {
   buildOpenAICompatibleUrl,
   buildProviderModelsUrl,
@@ -272,6 +273,13 @@ async function listLMStudioModels(endpoint: AIEndpoint): Promise<string[]> {
 
 async function listEndpointModels(endpoint: AIEndpoint): Promise<string[]> {
   switch (endpoint.provider) {
+    case "chatgpt": {
+      const fetchChatGPTModels = getPlatformService().fetchChatGPTModels;
+      if (!fetchChatGPTModels) {
+        throw new Error("ChatGPT 计划额度连接仅在桌面版提供。");
+      }
+      return fetchChatGPTModels();
+    }
     case "anthropic":
       return listAnthropicModels(endpoint);
     case "google":
@@ -319,6 +327,7 @@ async function resolveTestModel(endpoint: AIEndpoint, preferredModel?: string): 
 }
 
 export function getAIEndpointRequestPreview(endpoint: AIEndpoint, preferredModel?: string): string {
+  if (endpoint.provider === "chatgpt") return "https://api.openai.com/v1/responses";
   const baseUrl = getEndpointBaseUrl(endpoint);
   if (!baseUrl) return "";
 
@@ -453,6 +462,11 @@ export async function testAIEndpoint(
   let requestUrl = getAIEndpointRequestPreview(endpoint, model);
 
   switch (endpoint.provider) {
+    case "chatgpt": {
+      const modelClient = await createChatModelFromEndpoint(endpoint, model, { streaming: true });
+      await modelClient.invoke("Reply with OK.");
+      break;
+    }
     case "anthropic":
       requestUrl = await testAnthropic(endpoint, model);
       break;

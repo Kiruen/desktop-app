@@ -142,7 +142,7 @@ const PDF_THEME_FILTERS: Partial<Record<AppTheme, string>> = {
  * pages are left untouched so images don't turn into negatives.
  */
 function analyzeCanvasIsLight(canvas: HTMLCanvasElement): boolean {
-  const size = 48;
+  const size = 72;
   const out = document.createElement("canvas");
   out.width = size;
   out.height = size;
@@ -151,14 +151,25 @@ function analyzeCanvasIsLight(canvas: HTMLCanvasElement): boolean {
   try {
     ctx.drawImage(canvas, 0, 0, size, size);
     const data = ctx.getImageData(0, 0, size, size).data;
+    const total = size * size;
     let light = 0;
+    let colorful = 0;
+    let midtone = 0;
     for (let i = 0; i < data.length; i += 4) {
-      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      if (max - min > 28) colorful++;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
       if (lum > 200) light++;
+      else if (lum >= 45) midtone++;
     }
-    // A text page is predominantly light; downsampling washes thin text into
-    // gray, so only rely on how much of the page is clearly light.
-    return light / (size * size) > 0.55;
+    // Leave color photos, diagrams, and shaded grayscale illustrations untouched
+    // in dark/sepia modes so original images never turn into negatives.
+    if (colorful / total > 0.015 || midtone / total > 0.18) return false;
+    return light / total > 0.55;
   } catch {
     return true;
   }
@@ -975,6 +986,7 @@ export interface FoliateViewerHandle {
     lookaheadPages?: number;
         recallPages?: number;
     nextSpreadPreview?: boolean;
+    crossPageOverlap?: boolean;
     spreadOffset?: number;
     sectionIndex?: number;
     pageInputMode?: StorytellerPageInputMode;
@@ -2020,6 +2032,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         lookaheadPages?: number;
         recallPages?: number;
         nextSpreadPreview?: boolean;
+        crossPageOverlap?: boolean;
         spreadOffset?: number;
         sectionIndex?: number;
         pageInputMode?: StorytellerPageInputMode;
@@ -2117,10 +2130,25 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           if (combinedText.trim() && !scanText?.some(Boolean)) scanRegions = undefined;
           const previousPages: { page: number; text: string }[] = [];
           const upcomingParts: string[] = [];
+          let adjacentPageText: string | undefined;
+          let adjacentPageLabel: string | undefined;
+          let adjacentPageImages: string[] | undefined;
           const contextSignal = signal
             ? AbortSignal.any([signal, AbortSignal.timeout(3000)])
             : AbortSignal.timeout(3000);
           try {
+            if (options?.crossPageOverlap && firstIdx + 1 < totalSections) {
+              const nextIndex = firstIdx + 1;
+              adjacentPageLabel = `${nextIndex + 1} / ${totalSections}`;
+              adjacentPageText = (await readSectionPlainText(nextIndex, true, contextSignal)).slice(0, 1800) || undefined;
+              const nextSection = bookDoc.sections?.[nextIndex] as typeof section | undefined;
+              const nextHasVisuals = pageInputMode === "image" || !adjacentPageText ||
+                (await nextSection?.hasStoryVisuals?.(contextSignal) ?? false);
+              if (nextHasVisuals) {
+                const nextImage = await nextSection?.renderStoryImage?.(imageQuality, false, contextSignal, false, true);
+                if (nextImage?.url) adjacentPageImages = [nextImage.url];
+              }
+            }
             for (let index = firstIdx - 1; index >= Math.max(0,firstIdx-(options?.recallPages ?? 0)); index--){
               contextSignal.throwIfAborted();
               const text = await readSectionPlainText(index, true, contextSignal);
@@ -2149,6 +2177,9 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             scanRegions,
             scanText,
             unassignedLines,
+            adjacentPageText,
+            adjacentPageLabel,
+            adjacentPageImages,
             previousPages,
             upcomingText: upcomingParts.filter(Boolean).join("\n\n"),
             isLastPage: totalSections > 0 ? lastIdx >= totalSections - 1 : true,
@@ -2207,12 +2238,18 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             ? `${renderer.page + 1}/${renderer.pages}`
             : lastLocation?.pageItem?.label || `${sectionIndex + 1}`;
         const firstSignature = segments[0]?.cfi || currentText.slice(0, 32);
+        const adjacentPageText = options?.crossPageOverlap ? upcomingText.slice(0, 1800) || undefined : undefined;
+        const adjacentPageLabel = typeof renderer?.page === "number" && typeof renderer?.pages === "number"
+          ? `${renderer.page + 2}/${renderer.pages}`
+          : undefined;
 
         return {
           pageKey: `reflow:${sectionIndex}:${renderer?.page ?? 0}:${firstSignature}`,
           pageLabel: pageNumber,
           chapterTitle,
           currentText,
+          adjacentPageText,
+          adjacentPageLabel,
           upcomingText: upcomingText.slice(0, 3200),
           isLastPage:
             (lastLocation?.fraction ?? 0) >= 0.995 ||

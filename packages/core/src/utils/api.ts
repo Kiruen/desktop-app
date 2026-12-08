@@ -22,9 +22,17 @@ export interface ProviderConfig {
   keyPlaceholder: string;
 }
 
-const OPTIONAL_API_KEY_PROVIDERS = new Set(["ollama", "lmstudio"]);
+const OPTIONAL_API_KEY_PROVIDERS = new Set(["ollama", "lmstudio", "chatgpt"]);
 
 export const PROVIDER_CONFIGS: Record<string, ProviderConfig> = {
+  chatgpt: {
+    id: "chatgpt",
+    name: "ChatGPT 计划额度",
+    defaultBaseUrl: "https://api.openai.com",
+    needsV1Suffix: true,
+    placeholder: "https://api.openai.com",
+    keyPlaceholder: "由 ChatGPT 登录安全提供",
+  },
   openai: {
     id: "openai",
     name: "OpenAI",

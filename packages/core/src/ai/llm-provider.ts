@@ -1,4 +1,5 @@
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { getPlatformService } from "../services/platform";
 import type { AIConfig, AIEndpoint, AIThinkingEffort } from "../types";
 import { providerRequiresApiKey } from "../utils";
 import { formatApiHost } from "../utils/api";
@@ -532,6 +533,65 @@ export function getEndpointFetch(endpoint: AIEndpoint, model?: string): typeof g
   }) as typeof globalThis.fetch;
 }
 
+const CHATGPT_UNSUPPORTED_RESPONSE_FIELDS = [
+  "background",
+  "conversation",
+  "max_output_tokens",
+  "max_tool_calls",
+  "metadata",
+  "moderation",
+  "multi_agent",
+  "prompt",
+  "prompt_cache_retention",
+  "safety_identifier",
+  "temperature",
+  "top_logprobs",
+  "top_p",
+  "truncation",
+  "user",
+  "previous_response_id",
+];
+
+function getChatGptResponsesFetch(endpoint: AIEndpoint, model: string): typeof globalThis.fetch {
+  const endpointFetch = getEndpointFetch(
+    { ...endpoint, baseUrl: "https://api.openai.com", useExactRequestUrl: false },
+    model,
+  );
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const requestMethod =
+      init?.method || (isRequestLike(input) ? input.method : undefined) || "GET";
+    const requestUrl = resolveRequestUrl(input);
+    if (requestMethod.toUpperCase() !== "POST" || !/\/responses(?:\?|$)/.test(requestUrl)) {
+      return endpointFetch(input, init);
+    }
+
+    const bodyText = await readRequestBodyText(input, init);
+    if (!bodyText) throw new Error("ChatGPT Responses 请求缺少请求正文。");
+    let payload: unknown;
+    try {
+      payload = JSON.parse(bodyText);
+    } catch {
+      throw new Error("ChatGPT Responses 请求正文格式无效。");
+    }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw new Error("ChatGPT Responses 请求正文格式无效。");
+    }
+    const request = payload as Record<string, unknown>;
+    for (const field of CHATGPT_UNSUPPORTED_RESPONSE_FIELDS) delete request[field];
+    request.store = false;
+    request.stream = true;
+    if (Array.isArray(request.input)) {
+      request.input = request.input.map((item) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+        const message = item as Record<string, unknown>;
+        return message.role === "system" ? { ...message, role: "developer" } : message;
+      });
+    }
+    const patched = withRequestBodyText(input, init, JSON.stringify(request));
+    return endpointFetch(patched.input, patched.init);
+  }) as typeof globalThis.fetch;
+}
+
 function getEndpointBaseUrl(endpoint: AIEndpoint): string | undefined {
   if (!endpoint.baseUrl) return undefined;
   return endpoint.useExactRequestUrl ? endpoint.baseUrl.trim() : formatApiHost(endpoint.baseUrl);
@@ -608,6 +668,27 @@ export async function createChatModelFromEndpoint(
   const endpointFetch = getEndpointFetch(endpoint, model);
 
   switch (endpoint.provider) {
+    case "chatgpt": {
+      const getAccessToken = getPlatformService().getChatGPTAccessToken;
+      if (!getAccessToken) {
+        throw new Error("ChatGPT 计划额度连接仅在桌面版提供。");
+      }
+      const accessToken = await getAccessToken();
+      const { ChatOpenAI } = await import("@langchain/openai");
+      return new ChatOpenAI({
+        model,
+        apiKey: accessToken,
+        configuration: {
+          baseURL: "https://api.openai.com/v1",
+          fetch: getChatGptResponsesFetch(endpoint, model),
+        },
+        useResponsesApi: true,
+        // ChatGPT plan usage requires streamed Responses API requests.
+        streaming: true,
+        maxRetries: 0,
+      });
+    }
+
     case "anthropic": {
       const { ChatAnthropic } = await import("@langchain/anthropic");
 

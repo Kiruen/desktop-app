@@ -47,6 +47,8 @@ export interface StorytellerSettings {
   condensation: StorytellerCondensation;
   /** Whether/how often the AI peeks ahead and plants a teaser / cliffhanger */
   foreshadowing: StorytellerForeshadowingMode;
+  /** Include the immediately following page as context while narrating this page. */
+  crossPageOverlap: boolean;
   /** How many upcoming pages ahead the AI can peek for foreshadowing (1-5) */
   spoilerHorizonPages: number;
   /** Page content input mode: text-only (default), smart (text fallback to image), or always image */
@@ -78,6 +80,7 @@ export const DEFAULT_STORYTELLER_SETTINGS: StorytellerSettings = {
   customPersonaPrompt: "",
   condensation: "balanced",
   foreshadowing: "occasional",
+  crossPageOverlap: false,
   spoilerHorizonPages: 100,
   pageInputMode: "text",
   imageQuality: "low",
@@ -146,6 +149,10 @@ export interface StorytellerPageSnapshot {
   scanText?: string[];
   unassignedLines?: string[];
   pageImages?: string[];
+  /** Adjacent page is context only; it remains separate from the narrated page. */
+  adjacentPageImages?: string[];
+  adjacentPageLabel?: string;
+  adjacentPageText?: string;
   /** Optional peek-ahead text from subsequent pages for foreshadowing */
   previousSourceTail?: string;
   previousPages?: PageEvidence[];
@@ -189,9 +196,10 @@ export function narrationCacheKey(bookId: string, settings: StorytellerSettings)
   const listening = normalizeListening(settings.listening);
   const legacyTeaser = settings.foreshadowing === "off" ? 0 : settings.foreshadowing === "every-page" ? 7 : 3;
   const variant = listening.recall === 3 && listening.teaser === legacyTeaser && !listening.experiments.length ? [] : [listening];
-  return JSON.stringify([bookId, "full-page-v9", settings.perspective, settings.persona,
+  return JSON.stringify([bookId, "full-page-v10", settings.perspective, settings.persona,
     settings.persona === "custom" ? settings.customPersonaPrompt.trim() : "",
     ...(settings.promptPresets??[]).filter(p=>p.enabled&&p.text.trim()).map(p=>p.text.trim()), ...variant, settings.condensation, settings.narrationLanguage, settings.foreshadowing,
     settings.foreshadowing === "off" ? 0 : settings.spoilerHorizonPages,
-    settings.pageInputMode, settings.imageQuality]);
+    settings.pageInputMode, settings.imageQuality,
+    ...(settings.crossPageOverlap ? ["adjacent-page-context"] : [])]);
 }

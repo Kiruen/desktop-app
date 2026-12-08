@@ -118,7 +118,7 @@ test("streams a story from current PDF text, plays it and reuses the saved narra
     expect(JSON.stringify(desktop.storyRequests[0])).toContain(firstPage);
     expect(desktop.storyRequests[0]).toMatchObject({ model: "fixture-model", stream: true });
     await title(page, "Cross-Page Memory").click();
-    await expect(page.getByText(summary, { exact: true }).filter({ visible: true })).toBeVisible();
+    await expect(page.getByRole("dialog").getByText(summary, { exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
 
     await title(page, "Storyteller Mode").click();
@@ -177,7 +177,7 @@ for (const inputMode of ["text", "smart", "image"] as const) {
   });
 }
 
-test("prefetches both adjacent pages from the middle without moving the reader", async ({ page }) => {
+test("prefetches only forward pages from the middle without moving the reader", async ({ page }) => {
   const desktop = await installDesktopFixture(page, { storyteller: true, prefetch: true });
   try {
     await uploadAndOpen(page);
@@ -185,17 +185,17 @@ test("prefetches both adjacent pages from the middle without moving the reader",
     await page.getByText("Lighthouse", { exact: true }).filter({ visible: true }).click();
     await renderedPdfPage(page, secondPage);
     await title(page, "Storyteller Mode").click();
-    await expect.poll(() => desktop.savedNarrations()).toBe(3);
+    await expect.poll(() => desktop.savedNarrations()).toBe(2);
     const requests = desktop.storyRequests.map(request => JSON.stringify(request));
     expect(requests[0]).toContain(secondPage);
     expect(requests[1]).toContain("travelers");
-    expect(requests[2]).toContain(firstPage);
-    expect(requests[2]).not.toContain("前情：");
     await renderedPdfPage(page, secondPage);
     await page.getByRole("button", { name: "Previous Page", exact: true }).last().click();
     await renderedPdfPage(page, firstPage);
     await expect.poll(() => spoken(page)).toHaveLength(2);
-    expect(desktop.storyRequests).toHaveLength(3);
+    await expect.poll(() => desktop.storyRequests.length).toBe(3);
+    expect(JSON.stringify(desktop.storyRequests[2])).toContain(firstPage);
+    expect(JSON.stringify(desktop.storyRequests[2])).not.toContain("前情：");
   } finally { desktop.dispose(); }
 });
 
